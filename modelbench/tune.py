@@ -328,7 +328,22 @@ class Study:
                     break
                 self.point(level, "refine")
             self.repeat()
-        decision = select(self.points, self.ratio, self.repeats if tune else rounds)
+        if tune:
+            decision = select(self.points, self.ratio, self.repeats)
+        else:
+            table = aggregate(self.points, rounds)
+            # Keep the largest passing observation for existing JSON consumers.
+            eligible = [
+                r["load"] for r in table if r["passed"] and r["goodput"] > 0 and r["exposure_supported"]
+            ]
+            decision = dict(
+                table=table,
+                recommended=None,
+                capacity=max(eligible, default=None),
+                all_passed=ready
+                and len(self.points) == len(levels) * rounds
+                and all(p["passed"] for p in self.points),
+            )
         if (
             self.mode == "open"
             and self.cfg.performance.open.traffic != "steady"
@@ -346,14 +361,14 @@ class Study:
         elif tune:
             self.confirm(decision)
         else:
-            decision["status"] = "触发保护，已停发" if self.halt else "仅扫描，未复验"
+            decision["status"] = "触发保护，已停发" if self.halt else "固定档实测"
         decision.update(
             key=self.key,
             mode=self.mode,
             effort=self.effort,
             scene=self.scene,
             cache=self.cache,
-            ratio=self.ratio,
+            ratio=self.ratio if tune else None,
             stopped=self.halt,
         )
         dump(self.optim / "selection.json", decision)
@@ -382,6 +397,7 @@ def run_matrix(cfg, root, profile, mode, suite, scenes, tune):
                     if not peak and not cfg.performance.open.rates and "closed" not in modes:
                         calib = Study(cfg, root, profile, scene, effort, cache, "closed")
                         result = calib.run(closed_levels(cfg), False)
+                        result["calibration"] = True
                         results.append(result)
                         if calib.halt:
                             return results

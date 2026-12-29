@@ -178,7 +178,7 @@ def execute(args):
             args.optimize and suite != "replay",
             preview=args.dry_run,
         )
-        print("场景", ", ".join(names), "· 模式", "/".join(selected), "· 档位", args.profile)
+        print("场景", ", ".join(names), "· 模式", "/".join(selected), "· 方案", args.preset or args.profile)
         if suite == "replay":
             from .workloads import load_trace
 
@@ -207,6 +207,8 @@ def execute(args):
                 "档 · 估计测量秒数",
                 est["measurement_seconds"] or "按请求数",
             )
+            if args.max_time:
+                print(f"本次预检和测试共限时 {args.max_time:g} 秒，到时保留已完成的测量")
         for w in plan.get("warnings", []):
             print("提示", w)
     include_eval = args.command in ("eval", "run") and suite != "replay"
@@ -318,13 +320,14 @@ def execute(args):
                 d["stopped"]
                 or d.get("replay_passed") is False
                 or (d["mode"] != "replay" and not d["table"])
+                or (args.preset == "full" and not d["all_passed"])
                 or (
                     d["mode"] != "replay" and not args.optimize and not any(p["passed"] for p in d["table"])
                 )
                 or (
                     d["mode"] != "replay"
                     and args.optimize
-                    and d["status"] != "仅扫描，未复验"
+                    and not d.get("calibration")
                     and d["recommended"] is None
                 )
                 for d in selections
@@ -334,6 +337,7 @@ def execute(args):
     except Deadline:
         manifest.update(state="interrupted", error="达到总时限")
         status = 124
+        print("达到总时限，复用原命令并添加 --resume", root, "可续测", flush=True)
     except KeyboardInterrupt:
         manifest["state"] = "interrupted"
         status = 130
@@ -347,7 +351,13 @@ def execute(args):
             signal.signal(signal.SIGALRM, old)
         manifest["last_elapsed_s"] = round(time.perf_counter() - t, 3)
         dump(root / "manifest.json", manifest)
-        generate(root)
+        summary = generate(root)
+        if progress := summary.get("scan_progress"):
+            print(
+                f"性能测量 {progress['completed']}/{progress['planned']} 轮 · 达标 {progress['passed']} · "
+                f"未达标 {progress['failed']} · 无效 {progress['invalid']} · 本次耗时 {manifest['last_elapsed_s']:g} 秒",
+                flush=True,
+            )
         print(f"报告 {report_path(root)}", flush=True)
     return status
 

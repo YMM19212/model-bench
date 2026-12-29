@@ -19,7 +19,7 @@ from modelbench.workloads import plan_offsets, settings
 
 @pytest.fixture(autouse=True)
 def isolated(tmp_path, monkeypatch):
-    for k in ["MODELBENCH_VARIANT", "MODELBENCH_CONFIG"]:
+    for k in ["MODELBENCH_VARIANT", "MODELBENCH_CONFIG", "MODELBENCH_TOKENIZER_ROOT"]:
         monkeypatch.delenv(k, raising=False)
     monkeypatch.setenv("MODELBENCH_HOME", str(tmp_path))
     monkeypatch.setenv("MODELBENCH_OUTPUT_DIR", str(tmp_path / "results"))
@@ -108,15 +108,22 @@ def test_budget_modes():
 
 @pytest.mark.parametrize(
     "preset,studies",
-    [("smoke", 1), ("quick", 6), ("standard", 2), ("full", None), ("soak", 1), ("prefill", 4)],
+    [("smoke", 1), ("quick", 6), ("standard", 2), ("full", 6), ("soak", 1), ("prefill", 4)],
 )
 def test_preview(preset, studies, monkeypatch, capsys):
     cmd = "run" if preset not in ("soak", "prefill") else "perf"
     assert call(monkeypatch, cmd, "--preset", preset, "--dry-run", "--exclusive") == 0
     plan = yaml.safe_load(capsys.readouterr().out.split("\n", 1)[1])
-    assert plan["estimate"]["studies"] == studies if studies else plan["estimate"]["studies"] > 20
+    assert plan["estimate"]["studies"] == studies
+    assert not plan["optimization"]
+    if preset == "quick":
+        assert plan["estimate"]["scenario_points"] == 9
+        assert plan["estimate"]["measurement_seconds"] == 270
+    if preset == "standard":
+        assert plan["estimate"]["scenario_points"] == 5
+        assert plan["estimate"]["measurement_seconds"] == 450
     if preset == "full":
-        assert plan["budget"]["eval_limit"] is None
+        assert plan["budget"] == {"duration": 90, "min_requests": 8, "eval_limit": 6}
     if preset == "soak":
         assert plan["budget"]["duration"] == 28800
 
@@ -351,3 +358,189 @@ def test_steady_poisson_windows(cfg):
     assert stable(samples, cfg.performance.warmup)
     samples[-1]["planned"] = 40
     assert not stable(samples, cfg.performance.warmup)
+
+
+def test_auto_tokenizer_selection(monkeypatch, tmp_path):
+    library = tmp_path / "models"
+    monkeypatch.setenv("MODELBENCH_TOKENIZER_ROOT", str(library))
+    model = "Qwen/Qwen3-8B"
+
+    def select(*args):
+        return resolve(parse_args(["check", "--model", model, *args])).target
+
+    (library / "Qwen3-8B-Instruct").mkdir(parents=True)
+    assert select().tokenizer_path is None
+    local = library / "qwen3_8b"
+    local.mkdir()
+    assert select().tokenizer_path == local
+    assert not select().trust_local_tokenizer
+    second = library / "models--Qwen--Qwen3-8B/snapshots/123"
+    second.mkdir(parents=True)
+    (second / "tokenizer_config.json").write_text("{}")
+    with pytest.raises(ValueError, match="多个分词器"):
+        select()
+    assert select("--tokenizer", str(second)).tokenizer_path == second
+    local.rmdir()
+    assert select().tokenizer_path == second
+    flat = tmp_path / "tokenizers/Qwen3-8B"
+    flat.mkdir(parents=True)
+    assert select().tokenizer_path == flat
+    nested = tmp_path / "tokenizers" / model
+    nested.mkdir(parents=True)
+    assert select().tokenizer_path == nested
+
+
+def test_time_breakdown(monkeypatch, capsys):
+    assert call(monkeypatch, "run", "--preset", "full", "--model", "Qwen3-8B", "--dry-run") == 0
+    estimate = yaml.safe_load(capsys.readouterr().out.split("\n", 1)[1])["estimate"]
+    assert sum(estimate["time_budget_seconds"].values()) == estimate["measurement_seconds"]
+    assert estimate["estimated_hours"] == 0.375
+    assert estimate["scenario_points"] == estimate["initial_points"] == 15
+    assert estimate["quality_requests_per_study"] == estimate["quality_per_class"] == 0
+    assert estimate["measurement_minutes"] == 22.5
+    assert estimate["remaining_budget_seconds"] == 450
+    assert estimate["time_budget_seconds"] == dict(scan_repeat_quality=1350, sustain=0, stability=0)
+    assert call(monkeypatch, "perf", "--requests", "3", "--dry-run") == 0
+    estimate = yaml.safe_load(capsys.readouterr().out.split("\n", 1)[1])["estimate"]
+    assert estimate["time_budget_seconds"] is None and estimate["estimated_hours"] is None
+
+
+def test_full_plan_is_bounded_and_overridable(monkeypatch, capsys, tmp_path):
+    def preview(*options):
+        assert (
+            call(monkeypatch, "run", "--preset", "full", "--model", "Qwen3-8B", "--dry-run", *options) == 0
+        )
+        return yaml.safe_load(capsys.readouterr().out.split("\n", 1)[1])
+
+    plan = preview()
+    assert not plan["errors"] and not plan["optimization"]
+    assert plan["limits"]["max_time_s"] == 1800 and plan["limits"]["max_point_time_s"] == 105
+    assert plan["warmup"]["enabled"] and not plan["warmup"]["adaptive"]
+    assert plan["closed"] == [1, 4, 8] and plan["open"] == [0.25, 0.5] and plan["arrival"] == "fixed"
+    assert plan["efforts"] == ["off"] and plan["cache"] == ["low_reuse"]
+    assert list(plan["workloads"]) == ["short_chat", "normal_chat", "rag"]
+    assert plan["datasets"] == ["business", "general_mcq"]
+    assert "thinking" in plan["functional"] and "vision" in plan["functional"]
+    tk = tmp_path / "tokenizers" / "Qwen3-8B"
+    tk.mkdir(parents=True)
+    custom = preview("--input", "4096", "--output", "512")
+    assert custom["estimate"]["scenario_points"] == 5 and not custom["errors"]
+    assert preview()["datasets"] == ["business", "needle_haystack", "general_mcq"]
+    monkeypatch.setenv("MODELBENCH_VARIANT", "lite")
+    lite = preview("--max-model-len", 8192)
+    assert lite["datasets"] == ["business", "needle_haystack"]
+    assert list(lite["workloads"]) == ["short_chat", "normal_chat"]
+    assert not lite["errors"]
+    assert any("rag" in w for w in lite["warnings"]) and any("Lite" in w for w in lite["warnings"])
+    override = preview(
+        "--scene",
+        "normal_chat",
+        "--rate",
+        "1,2",
+        "--duration",
+        "20s",
+        "--max-time",
+        "2m",
+        "--repeat",
+        "2",
+        "--warmup",
+        "off",
+    )
+    assert not override["closed"] and override["open"] == [1, 2]
+    assert override["limits"]["max_time_s"] == 120 and not override["warmup"]["enabled"]
+    assert override["estimate"]["measurement_seconds"] == 80
+    assert any("max-time" in w for w in preview("--repeat", "2")["warnings"])
+
+
+def test_tuning_requires_explicit_command():
+    for line in ("run", "run --preset standard", "run --profile full", "perf --preset full"):
+        args = parse_args((line + " --dry-run").split())
+        resolve(args)
+        assert not args.optimize
+    args = parse_args("tune --preset standard --dry-run".split())
+    cfg = resolve(args)
+    assert args.optimize and cfg.full.sustain == 1800 and cfg.performance.warmup.adaptive
+    with pytest.raises(SystemExit):
+        parse_args("tune --preset full --dry-run".split())
+
+
+def full_scan_args(cfg, tmp_path):
+    return [
+        "perf",
+        "-c",
+        config(cfg, tmp_path),
+        "--preset",
+        "full",
+        "--no-exclusive",
+        "--scene",
+        "short_chat",
+        "--concurrency",
+        "1,2",
+        "--requests",
+        "3",
+        "--warmup",
+        "off",
+    ]
+
+
+def test_full_flags_one_failed_level(cfg, tmp_path, server, monkeypatch):
+    from modelbench import tune
+
+    point = tune.Study.point
+
+    def change_slo(self, load, *pos, **kwargs):
+        if load == 2:
+            from modelbench.config import Limit
+
+            self.cfg.slo.limits["short_chat"] = Limit(p95_e2e_ms=0.1)
+        return point(self, load, *pos, **kwargs)
+
+    monkeypatch.setattr(tune.Study, "point", change_slo)
+    assert call(monkeypatch, *full_scan_args(cfg, tmp_path)) == 1
+    data = read(next((tmp_path / "results").glob("*/summary.json")))
+    assert data["manifest"]["state"] == "issues"
+    assert data["scan_progress"]["passed"] == data["scan_progress"]["failed"] == 1
+    assert data["studies"][0]["all_passed"] is False
+
+
+def test_full_scan_and_report(cfg, tmp_path, server, monkeypatch):
+    def reject_selection(*args, **kwargs):
+        pytest.fail("A fixed scan should never select a candidate")
+
+    monkeypatch.setattr("modelbench.tune.select", reject_selection)
+    args = full_scan_args(cfg, tmp_path)
+    assert call(monkeypatch, *args) == 0
+    root = next((tmp_path / "results").iterdir())
+    data = read(root / "summary.json")
+    assert data["scan_progress"] == dict(
+        planned=2, completed=2, valid=2, passed=2, failed=0, invalid=0, missing=0
+    )
+    assert not data["acceptance"]["qualified"] and "candidate" not in data["studies"][0]
+    assert [r["stage"] for r in data["points"]] == ["scan", "scan"]
+    html = (root / "report.html").read_text()
+    assert "实测负载与达标情况" in html and "承载能力与推荐负载" not in html and "复验候选" not in html
+
+
+def test_full_timeout_resume(cfg, tmp_path, server, monkeypatch):
+    from modelbench import cli, tune
+
+    old = tune.Study.point
+    args = full_scan_args(cfg, tmp_path)
+
+    def interrupt(self, load, *pos, **kwargs):
+        if load == 2:
+            raise cli.Deadline()
+        return old(self, load, *pos, **kwargs)
+
+    monkeypatch.setattr(tune.Study, "point", interrupt)
+    assert call(monkeypatch, *args) == 124
+    root = next((tmp_path / "results").iterdir())
+    summary = read(root / "summary.json")
+    assert summary["manifest"]["state"] == "interrupted" and summary["scan_progress"]["missing"] == 1
+    assert "1 轮未完成" in (root / "report.html").read_text()
+    before = len(server.bodies)
+    monkeypatch.setattr(tune.Study, "point", old)
+    assert call(monkeypatch, *args, "--max-time", "2m", "--resume", root) == 0
+    summary = read(root / "summary.json")
+    assert summary["manifest"]["state"] == "finished" and summary["scan_progress"]["passed"] == 2
+    assert len(server.bodies) == before + 4

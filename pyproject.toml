@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "modelbench"
-version = "0.3.0"
+version = "0.4.0"
 description = "OpenAI-compatible model verification and serving capacity analysis on EvalScope"
 readme = "README.md"
 requires-python = ">=3.12,<3.14"

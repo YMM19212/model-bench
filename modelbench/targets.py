@@ -17,6 +17,48 @@ def home():
     return Path(os.getenv("MODELBENCH_HOME", "~/.local/share/model-bench")).expanduser()
 
 
+def find_tokenizer(model):
+    """Only consider local Qwen model IDs, never infer a vocabulary from family alone."""
+    parts = model.split("/")
+    if not infer(model) or any(v in ("", ".", "..") for v in parts):
+        return None
+    name = parts[-1]
+    roots = [home() / "tokenizers"]
+    if extra := os.getenv("MODELBENCH_TOKENIZER_ROOT"):
+        roots.append(Path(extra).expanduser())
+
+    def normalize(value):
+        return value.casefold().replace("_", "-")
+
+    for root in roots:
+        if not root.is_dir():
+            continue
+        # An explicit organization beats a flat alias. Also support flat
+        # directories containing the weights and tokenizer side by side.
+        if len(parts) == 2 and (root / model).is_dir():
+            return (root / model).resolve()
+        if (root / name).is_dir():
+            return (root / name).resolve()
+        matches = set()
+        for folder in root.iterdir():
+            if not folder.is_dir():
+                continue
+            candidate = normalize(folder.name)
+            if candidate == normalize(name):
+                matches.add(folder.resolve())
+            elif candidate.startswith("models--") and candidate.endswith("--" + normalize(name)):
+                if len(parts) == 2 and candidate != "models--" + normalize(model.replace("/", "--")):
+                    continue
+                for snapshot in (folder / "snapshots").glob("*"):
+                    if (snapshot / "tokenizer_config.json").is_file():
+                        matches.add(snapshot.resolve())
+        if len(matches) == 1:
+            return matches.pop()
+        if matches:
+            raise ValueError(f"{name} 匹配多个分词器，请用 --tokenizer 指定目录")
+    return None
+
+
 def path(name):
     if not re.fullmatch(r"[\w-][\w.-]{0,63}", name):
         raise ValueError("目标名只允许字母、数字、中文、连字符、点及下划线")

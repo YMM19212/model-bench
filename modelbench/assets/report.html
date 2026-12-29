@@ -3,33 +3,46 @@
 <title>{{cfg.name}} · 模型测试报告</title>
 {% include 'style.html' %}
 </head><body>
-{% set env=data.environment %}{% set quick=data.manifest.profile=='quick' %}
+{% set scan=data.scan_progress %}{% set env=data.environment %}{% set quick=data.manifest.profile=='quick' %}
 {% set p=data.points %}{% set checks=data.checks %}{% set scores=data.scores %}
 {% set count=data.counts %}{% set failed=count.get('FAIL',0)+count.get('ERROR',0) %}
 {% set curves=data.studies|selectattr('table')|list %}
 {% set modes={'open':'开环','closed':'闭环','replay':'回放'} %}
 {% set stages={'scan':'扫描','refine':'细测','repeat':'复测','sustain':'持续','quality':'质量','replay':'回放'} %}
-<nav><div class="shell"><b>Model<i>Bench</i></b><a href="#overview">总览</a>{% if p %}<a href="#capacity">容量</a><a href="#perf">性能</a><a href="#monitor">监控</a>{% endif %}{% if checks %}<a href="#protocol">接口</a>{% endif %}{% if scores %}<a href="#scores">能力</a>{% endif %}<a href="#env">环境</a></div></nav>
+<nav><div class="shell"><b>Model<i>Bench</i></b><a href="#overview">总览</a>{% if p %}<a href="#capacity">{{'覆盖' if scan else '容量'}}</a><a href="#perf">性能</a><a href="#monitor">监控</a>{% endif %}{% if checks %}<a href="#protocol">接口</a>{% endif %}{% if scores %}<a href="#scores">能力</a>{% endif %}<a href="#env">环境</a></div></nav>
 <main id="overview">
 <header><div class="eyebrow">推理服务评测 &nbsp; / &nbsp; {{data.manifest.get('preset') or ('快速预算' if quick else '完整预算')}} &nbsp; / &nbsp; {{data.manifest.command}}</div>
 <h1>{{cfg.target.model}}</h1>
 <div class="muted">{{data.manifest.created}}　 · 　EvalScope {{env.evalscope|default('—')}}　 · 　{{cfg.target.deployment.get('gpu','设备未指定')}}{% if cfg.target.deployment.get('tp') %}　 · 　TP {{cfg.target.deployment.tp}}{% endif %}　 · 　{{cfg.target.max_model_len|num(0)}} token 上下文</div></header>
 {% if data.manifest.state in ('error','interrupted','running') %}<div class="note">本次运行尚未完整结束。以下为已保存的部分结果。{{data.manifest.get('error','')}}</div>{% endif %}
-{% if data.manifest.command=='run' %}<section><b>{{'综合验收通过' if data.acceptance.qualified else '未取得综合验收结论'}}</b>　{{data.acceptance.notes | join(' · ')}}</section>{% endif %}
+{% if scan %}
+<section><b>本次执行 {{data.manifest.last_elapsed_s|num(1)}} 秒</b>{% if data.plan.limits.max_time_s %}　·　时限 {{data.plan.limits.max_time_s|num}} 秒{% endif %}　·　性能测量已保存 {{scan.completed}} / {{scan.planned}} 轮{% if scan.missing %}　·　<span class="bad">{{scan.missing}} 轮未完成</span>{% endif %}
+{% if data.manifest.state=='issues' %}<p class="bad">存在异常或未达标项，请核对下方结果。</p>{% endif %}
+{% for msg in data.plan.warnings %}<p class="muted">{{msg}}</p>{% endfor %}</section>
+{% elif data.manifest.command=='run' %}<section><b>{{'综合验收通过' if data.acceptance.qualified else '未取得综合验收结论'}}</b>　{{data.acceptance.notes | join(' · ')}}</section>{% endif %}
 {% if data.doctor %}<section><b>环境诊断</b>{% for msg in data.doctor.errors + data.doctor.warnings %}<p>{{msg}}</p>{% endfor %}</section>{% endif %}
 <div class="cards">
 <div class="stat"><small>推理预检</small><b class="{{ 'ok' if env.chat_ok else 'muted' if env.local_only else 'bad' }}">{{'仅本地' if env.local_only else '正常' if env.chat_ok else '未通过'}}</b><small>首请求 {{env.get('first_request_ms')|num(1)}} ms</small></div>
 <div class="stat"><small>有效测量轮次</small><b>{% if p %}{{p|selectattr('valid')|list|length}} / {{p|length}}{% else %}未执行{% endif %}</b><small>窗口内发出 {{p|sum(attribute='requests')|num(0)}} 个请求</small></div>
 <div class="stat"><small>接口用例通过</small><b class="{{'bad' if failed or count.get('SKIP',0)==checks|length else 'ok'}}">{% if checks|length>count.get('SKIP',0) %}{{count.get('PASS',0)}} / {{checks|length-count.get('SKIP',0)}}{% else %}未执行{% endif %}</b><small>{{failed}} 项异常 · {{count.get('SKIP',0)}} 项跳过</small></div>
 <div class="stat"><small>能力评测已完成</small><b>{% if scores %}{{scores|selectattr('status','equalto','OK')|list|length}} / {{scores|length}}{% else %}未执行{% endif %}</b><small>按任务分别评分</small></div></div>
-{% if failed %}<div class="note"><a href="#protocol">{{failed}} 项接口校验未通过，请先核对失败项。</a> 负载建议仅适用于通过验证的使用方式。</div>{% endif %}
-{% if quick and p and data.manifest.get('suite')!='replay' %}<div class="note">本次为快测，候选值只适用于已测范围。样本量不足 1,000 时，P99 仅供参考。正式上线前请使用业务目标与完整验收配置复测。</div>{% endif %}
-{% if p|selectattr('halt','defined')|list %}<div class="note">已触发停止保护。请查看逐轮结果中的原因，触发保护的轮次不参与选点。</div>{% endif %}
+{% if failed %}<div class="note"><a href="#protocol">{{failed}} 项接口校验未通过，请先核对失败项。</a></div>{% endif %}
+{% if quick and not scan and p and data.manifest.get('suite')!='replay' %}<div class="note">本次为快测，候选值只适用于已测范围。样本量不足 1,000 时，P99 仅供参考。正式上线前请使用业务目标与完整验收配置复测。</div>{% endif %}
+{% if p|selectattr('halt','defined')|list %}<div class="note">已触发停止保护。请查看逐轮结果中的原因。</div>{% endif %}
 {% for s in data.studies if s.status=='场景预热失败' %}<div class="note">{{s.key}} 场景预热失败，原因见对应目录的 scene_warmup_failed.json。</div>{% endfor %}
 {% if p %}
 {% if data.manifest.get('suite')=='replay' %}
 <h2 id="capacity">时间戳回放</h2>
 <section>回放速度 {{cfg.performance.trace_speed|num}} 倍 · 成功 {{p|sum(attribute='success')}} / {{p|sum(attribute='requests')}} 个请求。回放保留样本的时间间隔和生成参数，结果不用于容量寻优。</section>
+{% elif scan %}
+<h2 id="capacity">实测负载与达标情况</h2>
+<section>
+<b>{{scan.passed}} 轮达标</b>　·　{{scan.failed}} 轮未达标　·　{{scan.invalid}} 轮无效　·　{{scan.missing}} 轮未完成
+<div class="scroll"><table><thead><tr><th>场景 · 思考 · 缓存</th><th>模式</th><th>实测档位</th><th>达标 / 已测轮次</th><th>请求数</th><th>正式测量秒数</th></tr></thead><tbody>
+{% for key, group in p|groupby('key') %}{% set r=group[0] %}<tr><td>{{r.scene}} · {{r.effort}} · {{r.cache}}</td><td>{{modes[r.mode]}}</td><td>{{group|map(attribute='load')|unique|join(' / ')}}</td><td>{{group|selectattr('passed')|list|length}} / {{group|length}}</td><td>{{group|sum(attribute='requests')}}</td><td>{{group|sum(attribute='seconds')|num(1)}}</td></tr>{% endfor %}
+</tbody></table></div>
+<small>闭环档位为并发数，开环档位为请求/秒。达标按每轮的成功率、时延和发压有效性判定。结果仅覆盖已测条件。样本少于 20 时 P95 等于最大值，少于 1,000 时 P99 仅供参考。</small>
+</section>
 {% else %}
 <h2 id="capacity">承载能力与推荐负载</h2>
 <section>
@@ -85,7 +98,7 @@
 {% endif %}
 <h2 id="env">测试记录</h2>
 <details><summary>实际计划与预算</summary><pre>{{data.plan|tojson(indent=2)}}</pre></details><details><summary>服务信息与测试配置</summary><pre>{{env | tojson(indent=2)}}</pre><pre>{{cfg | tojson(indent=2)}}</pre></details>
-<footer>ModelBench　 /　 {{data.run}}　 /　 原始计量与选点结果保存在同目录 summary.json 和 performance 文件夹。</footer>
+<footer>ModelBench　 /　 {{data.run}}　 /　 原始计量与分组结果保存在同目录 summary.json 和 performance 文件夹。</footer>
 </main>
 <script>{{plotly|safe}}</script>
 <script>

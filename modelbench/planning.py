@@ -86,6 +86,7 @@ def resources(cfg, datasets, formal=False):
 
 
 def plan(cfg, args, names, modes):
+    from .presets import CHAT_SCENES
     from .tune import closed_levels, open_levels
 
     p = cfg.performance
@@ -106,6 +107,19 @@ def plan(cfg, args, names, modes):
         else []
     )
     checks = resources(cfg, datasets, args.profile == "full" and args.optimize)
+    if args.preset in ("quick", "full") and not (args.scene or args.input or args.output):
+        omitted = [s for s in CHAT_SCENES if s not in names]
+        if omitted:
+            checks["warnings"].append("上下文不足，已跳过性能场景 " + "、".join(omitted))
+    if (
+        args.command == "run"
+        and args.preset == "full"
+        and not (args.datasets or args.dataset or args.bundle)
+    ):
+        if "needle_haystack" not in datasets:
+            checks["warnings"].append("长文检索未启用，需要本地分词器和至少 1536 token 上下文")
+        if "general_mcq" not in datasets:
+            checks["warnings"].append("Lite 不包含 EvalScope 选择题，已跳过 general_mcq")
     if not cfg.target.exclusive and (
         args.optimize or calibration or "closed" in modes and not p.closed.levels
     ):
@@ -187,16 +201,18 @@ def plan(cfg, args, names, modes):
         else first * (runs - 1)
     )
     points = first + extra + (tuned if args.optimize else 0)
-    measure = (first + extra) * b.duration + (tuned * b.sustain if args.optimize else 0)
+    scan_seconds = (first + extra) * b.duration
+    sustain_seconds = tuned * b.sustain if args.optimize else 0
+    measure = scan_seconds + sustain_seconds
     span = max(b.duration, b.sustain if args.optimize else 0)
     if no and (max(rates) if rates else p.open.max_rate) * span >= p.max_requests:
         checks["warnings"].append("较高开环负载可能耗尽单档请求上限")
-    if p.warmup.enabled and p.warmup.adaptive:
-        measure += 3 * p.warmup.window * points
+    stability_seconds = 3 * p.warmup.window * points if p.warmup.enabled and p.warmup.adaptive else 0
+    measure += stability_seconds
     if b.min_requests >= p.max_requests and p.warmup.enabled or b.min_requests > p.max_requests:
         checks["errors"].append("测量请求预算超过保护上限")
-    if args.max_time and measure > args.max_time and not p.exact_requests:
-        checks["warnings"].append("预计测量时长超过 --max-time，可能只得到部分结果")
+    if args.max_time and measure >= args.max_time and not p.exact_requests:
+        checks["warnings"].append("测量预算已达到或超过 --max-time，可能只得到部分结果")
     if args.preset == "soak" and (runs != 1 or len(modes) != 1):
         checks["errors"].append("soak 只支持单次持续测量")
     payload_shapes = [cfg.shape(name) for name in items]
@@ -233,7 +249,7 @@ def plan(cfg, args, names, modes):
             max_time_s=args.max_time,
             max_point_time_s=p.max_point_seconds,
         ),
-        budget=b.model_dump(),
+        budget=b.model_dump(exclude=set() if args.optimize else {"sustain"}),
         exact_requests=p.exact_requests,
         warmup=p.warmup.model_dump(),
         functional=cfg.functional.suites if args.command == "run" and not args.suite else [],
@@ -243,6 +259,18 @@ def plan(cfg, args, names, modes):
             initial_points=first,
             scenario_points=points,
             measurement_seconds=None if p.exact_requests else measure,
+            estimated_hours=None if p.exact_requests else round(measure / 3600, 3),
+            measurement_minutes=None if p.exact_requests else round(measure / 60, 2),
+            remaining_budget_seconds=(
+                max(0, args.max_time - measure) if args.max_time and not p.exact_requests else None
+            ),
+            time_budget_seconds=None
+            if p.exact_requests
+            else dict(
+                scan_repeat_quality=scan_seconds,
+                sustain=sustain_seconds,
+                stability=stability_seconds,
+            ),
             minimum_measure_requests=points * b.min_requests
             + tuned * max(0, pressure_requests - b.min_requests),
             quality_requests_per_study=pressure_requests,
@@ -256,14 +284,19 @@ def plan(cfg, args, names, modes):
             if args.optimize and cfg.optimization.quality_check
             else 0,
             nominal_inflight_limit=max([0, *closed, p.open.max_inflight if no else 0]),
-            notes="自动开环按 8 档，寻优按每组 3 档复测、一次持续和启用的质量复验。含稳态最短观察，不含预热请求、补样、细化、排空、功能与评测耗时。按请求数执行时不估时。",
+            notes=(
+                ("自动开环按 8 档。" if calibration else "")
+                + ("寻优按每组 3 档复测、一次持续和启用的质量复验。" if args.optimize else "")
+                + "测量预算不含预热请求、补样、排空、功能和答题。按请求数执行时不估时。"
+                + ("达到总时限将中止，并保留已完成的结果。" if args.max_time else "")
+            ),
         ),
         **checks,
     )
 
 
 def doctor(cfg, args):
-    check = resources(cfg, cfg.evaluation.datasets, args.profile == "full")
+    check = resources(cfg, cfg.evaluation.datasets, args.profile == "full" and not args.preset)
     check.update(
         client=runtime(),
         disk_free_gib=round(shutil.disk_usage(args.output_dir.resolve()).free / 2**30, 2),
@@ -285,6 +318,4 @@ def doctor(cfg, args):
             }
         except Exception as exc:
             check["errors"].append("本地模板加载失败，请核实分词器文件与信任设置 " + type(exc).__name__)
-    if args.preset in ("standard", "full") and not cfg.target.exclusive:
-        check["warnings"].append("启动自动寻优前需取得独占测试窗口")
     return check

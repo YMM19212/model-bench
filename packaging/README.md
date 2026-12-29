@@ -7,9 +7,9 @@
 复制一个版本的 tar 与同名 .sha256 到服务器。以下以 AMD64 Lite 离线包为例。ARM64 主机请使用 ARM64 离线包，并将示例文件名、目录名和本地镜像标签中的 `amd64` 换成 `arm64`。
 
 ```bash
-sha256sum -c model-bench-0.3.0-lite-linux-amd64.tar.sha256
-tar -xf model-bench-0.3.0-lite-linux-amd64.tar
-cd model-bench-0.3.0-lite-linux-amd64
+sha256sum -c model-bench-0.4.0-lite-linux-amd64.tar.sha256
+tar -xf model-bench-0.4.0-lite-linux-amd64.tar
+cd model-bench-0.4.0-lite-linux-amd64
 bash install.sh
 model-bench --version
 model-bench --input 4096 --output 512 --dry-run
@@ -34,13 +34,13 @@ model-bench --input 4096 --output 512 --dry-run
 - Linux 默认使用 host 网络，Docker Desktop for Mac 使用 bridge，访问 Mac 本机服务时把地址中的 127.0.0.1 改成 host.docker.internal。可用 `MODELBENCH_NETWORK` 指定已有网络。
 - 中文 OCR 需要将合法可用字体放到 fonts/NotoSansCJK-Regular.ttc，或设置 `MODELBENCH_CJK_FONT` 为宿主机字体路径。缺少字体会标记跳过。可选 Prometheus 指标通过 `--metrics-url` 指定。
 
-## Qwen 现场流程 · 0.3.0
+## Qwen 现场流程 · 0.4.0
 
 先用 `model-bench list presets` 查看内置方案。`list profiles`、`list suites`、`list datasets` 分别列出已适配的模板、功能组和常用题库名称。清单不表示相关题库已下载。
 
 ### 首次配置与切换
 
-以下地址和模型名是示例，请替换为服务实际返回的模型 ID。初次连通只需服务地址和模型名称。精确长度、Standard 和 Full 需要提供与服务匹配的本地分词器。Docker 版将文件放在数据目录下的 `tokenizers/<模型名>`，例如 `tokenizers/Qwen3-8B/tokenizer.json`，同时放好 tokenizer_config、模型配置和适用的聊天模板。模型名含组织时按最后一段匹配。也可显式指定 `--tokenizer 目录`。首次部署请先核对模板，不要复制其他模型的分词器。
+以下地址和模型名是示例，请替换为服务实际返回的模型 ID。初次连通只需服务地址和模型名称。精确长度与长文检索需要匹配的本地分词器。未提供时，Full 保留其他测试并按字符近似构造输入。Docker 版将文件放在数据目录下的 `tokenizers/<模型名>`，例如 `tokenizers/Qwen3-8B/tokenizer.json`，同时放好 tokenizer_config、模型配置和适用的聊天模板。模型名含组织时按最后一段匹配。也可显式指定 `--tokenizer 目录`。首次部署请先核对模板，不要复制其他模型的分词器。
 
 ```bash
 model-bench target add q3 --url http://127.0.0.1:8000/v1 --model Qwen3-8B
@@ -73,17 +73,19 @@ model-bench report --latest
 | 命令 | 默认范围 | 用途 |
 |---|---|---|
 | run --preset smoke | 短对话并发 1，10 秒且至少 3 次，基础功能与每类 1 道题 | 首次联调 |
-| run --preset quick | 短对话、普通对话、RAG，各测并发 1/2/4 和 0.5/1/2 RPS，单档至少 45 秒 | 精简回归 |
-| run --preset standard | 按上下文过滤的混合负载，闭环最高 32，自动推导开环，关键功能和业务题 | 独占寻优 |
-| run --preset full | 上下文和能力允许的场景、低复用和共享前缀、已配置思考档、全部功能、内置题与配置题库 | 全量验收，默认需要 Full 镜像 |
+| run --preset quick | 短对话、普通对话、RAG，各测并发 1、4 和 0.5 RPS，9 档各 30 秒 | 快速回归 |
+| run --preset standard | 混合流量，3 档并发、2 档 RPS，关键功能和业务题 | 混合场景 |
+| run --preset full | 全部功能组、能力抽测、短对话、普通对话和 RAG 各 5 档 | 约 30 分钟综合测试 |
 | soak --duration 8h | 单场景单负载，三段退化检查 | 持续稳定性 |
 
-镜像 Lite/Full 决定可用依赖。`--preset` 决定测试方案，`--profile quick/full` 仅指定预算和用例深度。单独指定 `--profile full` 不会自动取得正式推荐。正式预算默认单档 180 秒且至少 200 次，关键点至少 3 轮，持续复测 1800 秒。Smoke 和 Quick 可在获准的共享窗口以固定档扫描，无正式容量结论。Standard、Full 的 run 与 tune 要求独占，预览时可先不加 `--exclusive`。Full 可能持续数天，先看 `estimate`、`errors`、`warnings`。预览只读取本地配置和资源，不调用目标。doctor --local 还会实际加载已配置的分词器，普通 doctor 会进一步请求模型。实际耗时还包括补样、复测、预热、排空和功能题。内置小题只用于核对流程，验收请准备有代表性的独立业务题。
+两种镜像都支持 `run --preset full`。每场景测闭环 1、4、8 并发和固定间隔开环 0.25、0.5 RPS。每档 90 秒，至少 8 次测量请求，默认补样至 105 秒。闭环按两倍并发预热，开环预热 2 次。默认 15 档测量约 22 分 30 秒，另留 7 分 30 秒给预检、功能、答题、预热、补样和排空。总时限 30 分钟，支持 `--max-time` 覆盖。任何一档无效或未达标都会返回非零。性能场景按上下文过滤，未声明的可选功能标记为跳过。业务样题每类最多 6 道，有分词器且上下文足够时加检索，Full 镜像还会测选择题。
+
+`--dry-run` 只预览，重点看 `estimate`、`limits`、`errors` 和 `warnings`。单独指定 `--profile full` 使用配置中的完整预算，没有默认 30 分钟时限。内置样题只供回归参考，完整题库可单独使用 `eval --profile full`。
 
 ```bash
-model-bench doctor --preset standard
-model-bench run --preset standard --max-concurrency 16 --max-rate 6 --dry-run
+model-bench doctor --preset full
 model-bench run --preset full --dry-run
+model-bench run --preset full
 model-bench perf --preset prefill --dry-run
 model-bench perf --preset decode --dry-run
 model-bench perf --mode both --concurrency 1,2 --rate 0.5,1 --duration 2m --repeat 3 --dry-run
@@ -98,8 +100,8 @@ model-bench compare --targets q3,q4
 - `--requests` 用于按数量扫描，排除预热并计入最后一批完成时间。按时间测试用 `--duration` 和 `--min-requests`。单档上限 `--max-requests` 含预热，`--max-point-time` 设定单档补样时限（实际取该值与最低测量时长的较大值），`--max-time` 限制本次预检和测试，超时返回 124，保留已完成测量点，可用 `--resume` 续测。进度默认每 10 秒打印，用 `--progress-interval 0` 关闭。长稳和高并发需要预留内存与结果盘，单档请求、流式分片和开环计划会占用内存。先短测估算，按实际 RPS 调整保护上限。
 - `--traffic ramp|step|burst|spike|recovery` 使用开环分段固定到达，`--rate` 是峰值。恢复模式按 25%、100%、25% 分三段，恢复段和初始段各至少 10 个请求时，若中位总延迟增加超过 30% 或 Goodput 下降超过 20% 则不通过。分段流量不参与容量选点。真实轨迹用 `perf --trace 文件 --trace-speed 1`。可分别配置 `--metrics-url` 采集 vLLM 和 `--hardware-url` 采集专属节点 DCGM Prometheus 指标，硬件值为地址暴露的所有设备中的最大值。客户端采样见 client.json。
 - `--success-rate 0.99 --joint-rate 0.95` 分别约束协议成功和请求同时满足所有适用延迟要求的比例。报告单列单侧 95% 成功率下界，按独立二项样本估算，不能消除实际请求相关性。P95 少于 20 个有效样本时最近秩等于最大值。泊松稳态检查用窗口完成量相对计划到达量的比值计算变异系数。低于计划值的泊松样本可有效，但实发中位速率低于容差时不作为名义容量。
-- 业务 JSONL 每行应含 category、prompt、expected，可以有 id。expected 支持字符串、数值或 JSON 对象。用 `--min-score` 设置所有分项最低分，也可在 YAML 的 evaluation.thresholds 按数据集设置。未设线只评分。用 `run --preset standard --dataset 文件 --business-probes --exclusive` 对同一批业务题进行单并发与带压配对，每类默认需 300 道。原有合成探针只检验有限的计算、抽取、工具或视觉任务。
-- 预检不通过、实测未达标、显式指定功能组被跳过或功能全部跳过返回非零。进程成功不代表业务验收通过。综合报告另查功能覆盖、各项评分阈值和容量复验。两个目标均已执行同类测试时可按名称自动匹配最近记录，或手动指定两个运行目录。版本、输入指纹、配置等存在差异时只列原值，不显示相对增幅。
+- 业务 JSONL 每行应含 category、prompt、expected，可以有 id。expected 支持字符串、数值或 JSON 对象。用 `--min-score` 设置所有分项最低分，也可在 YAML 的 evaluation.thresholds 按数据集设置。未设线只评分。用 `tune --preset standard --dataset 文件 --exclusive` 对同一批业务题进行单并发与带压配对，每类默认需 300 道。原有合成探针只检验有限的计算、抽取、工具或视觉任务。
+- 预检不通过、实测未达标、显式指定功能组被跳过或功能全部跳过返回非零。进程成功不代表业务验收通过。综合报告要核对覆盖范围、功能跳过项和各项评分阈值。两个目标均已执行同类测试时可按名称自动匹配最近记录，或手动指定两个运行目录。版本、输入指纹、配置等存在差异时只列原值，不显示相对增幅。
 
 ## 常用命令
 
@@ -119,8 +121,8 @@ model-bench perf -h
 
 指定长度的 perf 默认单并发、低前缀复用、第一档思考强度，输入含对话模板。只设一项时另一项取 4096 或 512。多长度为笛卡尔积。输出是上限，定长还要 `--fixed-output` 和服务支持 min_tokens、ignore_eos。预览不加载分词器，真正执行前先用 check 校验。默认预热按三个稳定窗口判定，关闭用 `--warmup off`。指定数字为最少预热请求量。快测单档默认至少 30 秒、20 个测量请求。--duration 单位为秒，--ttft、--tpot、--e2e 单位为毫秒。--repetitions 在 perf 中控制每档轮数，在 tune 中控制关键档总轮数。
 
-自动寻优须取得独占测试窗口后再加 `--exclusive`。开环未指定速率时，寻优先闭环校准。选择达标请求吞吐达到达标峰值 95% 的最低实测档，再做持续测量及质量复验。快测仅供参考。正式寻优用 `--profile full`，预算更高。镜像版本和测试档位相互独立。
+可选的自动寻优仅由 `tune` 执行，须取得独占测试窗口后再加 `--exclusive`。开环未指定速率时，寻优先闭环校准。选择达标请求吞吐达到达标峰值 95% 的最低实测档，再做持续测量及质量复验。快测仅供参考。正式寻优用 `--profile full`，预算更高。镜像版本和测试档位相互独立。
 
-Lite 支持压测、寻优、功能验证、业务题、中文长文检索与离线报告。Full 另含原项目的 EvalScope 标准评测依赖，内置 general_mcq，外部数据集和部分专项资源需按需提供。安装 Full 的步骤与 Lite 相同，将文件名中的 lite 换为 full。两版都安装时最后一次安装决定默认版本，临时切换用 `MODELBENCH_IMAGE=model-bench:0.3.0-full-amd64 model-bench eval --datasets general_mcq`。
+Lite 支持压测、寻优、功能验证、业务题、中文长文检索与离线报告。Full 另含原项目的 EvalScope 标准评测依赖，内置 general_mcq，外部数据集和部分专项资源需按需提供。安装 Full 的步骤与 Lite 相同，将文件名中的 lite 换为 full。两版都安装时最后一次安装决定默认版本，临时切换用 `MODELBENCH_IMAGE=model-bench:0.4.0-full-amd64 model-bench eval --datasets general_mcq`。
 
 报告目录以命令打印的绝对路径为准，含 report.html、summary.json，性能测试另有 CSV、逐请求 JSONL 和 SQLite。使用 `model-bench report 运行目录` 重建，`model-bench compare 基线目录 对照目录` 比较。退出码 0 为完成，1 为测试发现异常或未达标，2 为配置或执行失败。Docker 本身的错误保留其退出码。

@@ -9,7 +9,7 @@
 | 能力 | Lite | Full |
 | :--- | :---: | :---: |
 | 开闭环压测、预热、长稳 | ✓ | ✓ |
-| 自动寻优、带压质量复验 | ✓ | ✓ |
+| 固定档位综合回归 | ✓ | ✓ |
 | 流式、工具调用、思考、视觉 | ✓ | ✓ |
 | 业务题、长文检索 | ✓ | ✓ |
 | 离线报告、结果对比 | ✓ | ✓ |
@@ -28,7 +28,7 @@
 mkdir -p "$HOME/model-bench/results" && \
 docker run --rm --network host --user "$(id -u):$(id -g)" \
   -v "$HOME/model-bench/results:/results" \
-  ghcr.io/ymm19212/model-bench:0.3.0-lite \
+  ghcr.io/ymm19212/model-bench:0.4.0-lite \
   run --preset smoke --url http://127.0.0.1:8000/v1 --model Qwen3-8B \
   --output-dir /results
 ```
@@ -41,12 +41,12 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 mkdir -p "$HOME/model-bench/results" && \
 docker run --rm --network host --user "$(id -u):$(id -g)" \
   -v "$HOME/model-bench/results:/results" \
-  ghcr.io/ymm19212/model-bench:0.3.0-full \
+  ghcr.io/ymm19212/model-bench:0.4.0-full \
   run --preset smoke --url http://127.0.0.1:8000/v1 --model Qwen3-8B \
   --datasets business,general_mcq --output-dir /results
 ```
 
-**打开报告**　按终端打印的运行目录名，在宿主机打开 `~/model-bench/results/<运行目录>/report.html`。先看失败和跳过的接口，再看答题得分和首字延迟。短测只验证流程，容量评估请用[自动寻优](#自动寻优)。
+**打开报告**　按终端打印的运行目录名，在宿主机打开 `~/model-bench/results/<运行目录>/report.html`。先看失败和跳过的接口，再看答题得分和首字延迟。要跑约半小时的综合回归，将上方任一命令的 `--preset smoke` 换成 `--preset full`。Full 镜像还需去掉 `--datasets business,general_mcq`，以便自动选择题库。详见[选择方案](#选择方案)。
 
 <details>
 <summary>只下载镜像、指定 CPU 架构或在离线服务器安装</summary>
@@ -54,8 +54,8 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
 按需拉取其中一个版本。固定版本便于复测，滚动标签 `lite`、`full` 跟随新版本，`latest` 指向 Lite。
 
 ```bash
-docker pull ghcr.io/ymm19212/model-bench:0.3.0-lite
-docker pull ghcr.io/ymm19212/model-bench:0.3.0-full
+docker pull ghcr.io/ymm19212/model-bench:0.4.0-lite
+docker pull ghcr.io/ymm19212/model-bench:0.4.0-full
 ```
 
 为其他架构预下载时，在 `docker pull` 后加 `--platform linux/arm64` 或 `--platform linux/amd64`。已有离线安装包时，按[离线安装指南](packaging/README.md)校验并运行 `bash install.sh`。安装包会提供宿主机命令，单独拉取镜像只下载容器。
@@ -64,14 +64,14 @@ docker pull ghcr.io/ymm19212/model-bench:0.3.0-full
 
 ## 用镜像做日常测试
 
-[连接服务](#连接服务) · [选择方案](#选择方案) · [验证接口与答案](#验证接口与答案) · [性能压测](#性能压测) · [自动寻优](#自动寻优) · [查看与对比报告](#查看与对比报告) · [源码运行](#源码运行) · [构建镜像](#构建镜像)
+[连接服务](#连接服务) · [选择方案](#选择方案) · [验证接口与答案](#验证接口与答案) · [性能压测](#性能压测) · [查看与对比报告](#查看与对比报告) · [源码运行](#源码运行) · [构建镜像](#构建镜像)
 
 ### 连接服务
 
 反复测试时，先在 Bash 里执行一次下面的函数，后面就能直接用 `model-bench`。使用 Full 时把第一行的 `lite` 改成 `full`。函数只在当前终端生效。已用[离线包](packaging/README.md)安装命令的用户可跳过这一步。
 
 ```bash
-MB_IMAGE=ghcr.io/ymm19212/model-bench:0.3.0-lite
+MB_IMAGE=ghcr.io/ymm19212/model-bench:0.4.0-lite
 mkdir -p "$HOME/model-bench"/{configs,tokenizers,datasets,results}
 
 model-bench() {
@@ -119,22 +119,38 @@ model-bench perf -c configs/chat.yaml --mode closed --concurrency 1,2 --dry-run
 
 ### 选择方案
 
-**镜像决定有哪些能力，`--preset` 决定本次测什么。** Full 也能跑短测，Lite 也能用 `standard` 寻优。
+**日常回归用 `quick`，一次看完功能、质量和性能用 `full`。** Lite 和 Full 是镜像版本，决定能用哪些题库。`--preset` 选择本次测试的内容和时长。
 
-| 你的目的 | 方案 | 默认范围 | 镜像 |
-| --- | --- | --- | --- |
-| 确认接口可用 | `smoke` | 基础功能、业务样题、单并发短对话 | 两版 |
-| 升级前后快速回归 | `quick` | 短对话、普通对话、RAG，各测 1/2/4 并发和 0.5/1/2 RPS | 两版 |
-| 找到建议负载 | `standard` | 混合流量、关键功能、业务题、自动寻优与复验 | 两版 |
-| 全量验收 | `full` | 适用场景、两种前缀复用方式、全部功能组、内置及已配置题库 | 默认需 Full |
+从 0.3.0 升级时，请留意 `run` 现在只测固定档位。需要原来的寻优和带压复验时，单独使用 `tune --preset standard`。
 
-以 `quick` 为例，默认共 18 档，每档至少 45 秒。测量至少需要 13.5 分钟，另加预热、补样和答题。先预览，确认负载和时长后去掉 `--dry-run` 执行。
+| 方案 | 用途 | 默认性能档位 | 纯测量时间 |
+| --- | --- | --- | ---: |
+| `smoke` | 联调接口，检查基础能力 | 短对话，单并发 | 10 秒 |
+| `quick` | 快速回归 | 3 个场景，各测 1、4 并发和 0.5 RPS | 4 分 30 秒 |
+| `standard` | 观察混合流量 | 1 组混合请求，3 档并发、2 档 RPS | 7 分 30 秒 |
+| **`full`** | **约半小时综合测试** | **3 个场景，各测 1、4、8 并发和 0.25、0.5 RPS** | **22 分 30 秒** |
+
+保存目标后，先预览，再执行。只测性能时，将 `run` 换为 `perf`。
 
 ```bash
-model-bench run --preset quick --dry-run
+model-bench run --preset full --dry-run
+model-bench run --preset full
 ```
 
-`--dry-run` 不请求服务。检查 `estimate`、`errors` 和 `warnings`，尤其要确认预估时长和最大在途数。`doctor --local` 会实际加载本地分词器，`doctor` 还会访问服务。`--profile quick/full` 单独控制预算与用例深度，预设方案已选好相应档位。
+**Full 怎么用这 30 分钟？** 默认 15 档，每档 90 秒，另外留出 7 分 30 秒给预检、接口、答题、预热、补样和排空。总时限从服务预检开始计算，报告生成另计。达到时限会保留已完成的测量，返回 `124`，可用原命令加 `--resume results/原运行目录` 继续。慢模型或扩大矩阵时可用 `--max-time 45m` 调整。提前完成就结束。
+
+<details>
+<summary>Full 的测试内容、样本量和取舍</summary>
+
+- **功能**　启用全部功能组，按服务声明检查流式、多轮、参数、工具、结构化输出、思考、视觉等。未声明的可选能力单列跳过。
+- **答题**　默认使用内置业务样题，有本地分词器且上下文足够时加中文长文检索，Full 镜像和源码版再加选择题。业务题每类最多 6 道，EvalScope 题库传入 `limit=6`，检索按可用长度各测 5 个深度。可用 `--datasets` 指定题库。完整题库另用 `eval --profile full`。
+- **性能**　短对话 1024/256、普通对话 4096/512、RAG 8192/512，分别为目标输入和最大生成 token 数。按上下文过滤，默认自然结束、低前缀复用、一个思考档。没有分词器时输入按字符近似，比较前核对实际 token 分布。
+- **预热和测量**　每个场景分模式预热，闭环每档再预热两倍并发数，开环按固定间隔预热 2 次。预热和过渡请求不计入测量。每档至少 8 次测量请求，未满时补样至最长 105 秒。低样本量下请谨慎解读 P95。
+- **结果**　逐档查看成功率、Goodput、首字延迟和生成速度。Full 任一档无效或未达标会返回 `1`。本方案不推算最大容量，不搜索推荐负载，也不做持续复验。长稳、共享前缀、多思考档和超长上下文可按需单测。
+
+</details>
+
+`--dry-run` 不访问服务。先看 `estimate`、`limits`、`errors` 和 `warnings`。`doctor --local` 会加载本地分词器，`doctor` 还会访问服务。单独指定 `--profile full` 沿用 YAML 的完整预算，**只有 `--preset full` 默认设定 30 分钟时限**。
 
 ### 验证接口与答案
 
@@ -181,7 +197,7 @@ model-bench eval --dataset datasets/business.jsonl --profile full --min-score 0.
 先用随镜像提供的 [6 道选择题](modelbench/assets/mcq/service_val.jsonl) 验证评分流程。以下第一行用于切换上面的 Bash 函数。
 
 ```bash
-MB_IMAGE=ghcr.io/ymm19212/model-bench:0.3.0-full
+MB_IMAGE=ghcr.io/ymm19212/model-bench:0.4.0-full
 model-bench eval --datasets general_mcq
 ```
 
@@ -218,7 +234,9 @@ model-bench eval -c configs/ceval.yaml --target q3 --profile full
 | 请求持续到来时，服务会不会排队？ | 开环，按每秒请求数（RPS）到达 | `model-bench perf --mode open --rate 1,2,4 --arrival poisson --dry-run` |
 | 连续运行会不会变慢？ | 单一负载长稳测试 | `model-bench soak --concurrency 2 --duration 8h --dry-run` |
 
-**指定输入长度和输出上限。** 将匹配模型的分词器、配置和聊天模板放在 `~/model-bench/tokenizers/Qwen3-8B/`。先用 `check` 核对本地计数与服务 `usage`。目标为上文的 q3 时会按模型名自动查找，也可显式传 `--tokenizer tokenizers/Qwen3-8B`。
+**按模型名自动选择分词器。** 测试机上已有模型目录时，给上面的 Docker 函数增加一行挂载即可。在镜像名之前加入 `-v /path/to/models:/bench/tokenizers:ro`，把宿主机路径换成自己的模型库。模型名是 `Qwen3-8B` 时，工具直接使用其中的 `Qwen3-8B/`，无需复制权重或逐次传 `--tokenizer`。远程发压时只需在 `~/model-bench/tokenizers/Qwen3-8B/` 放好匹配的分词器、配置和聊天模板。
+
+先用 `check` 核对本地计数与服务端的 `usage`，再测试指定长度。
 
 ```bash
 model-bench check
@@ -226,6 +244,15 @@ model-bench --input 4096 --output 512
 ```
 
 省略子命令相当于 `perf`。上例按单并发测量，输入 4,096 个 token（含模板），最多生成 512 个。指定结果目录用 `--output-dir`。必须固定输出长度时，加 `--fixed-output`，服务需支持 `min_tokens` 和 `ignore_eos`，目标的能力清单也需声明 `ignore_eos`。未指定长度且没有分词器时，工具按字符近似构造输入，以服务返回的用量为准。
+
+<details>
+<summary>分词器匹配规则与手动覆盖</summary>
+
+- 默认按 Qwen 模型名最后一段查找同名目录。服务别名与目录名不同时，用 `--tokenizer tokenizers/实际目录`。显式路径优先。
+- 还支持 `组织/模型名` 子目录、忽略大小写、连字符与下划线互换，以及唯一匹配的 Hugging Face 缓存快照。源码用户可设置 `export MODELBENCH_TOKENIZER_ROOT=/path/to/models`，在默认分词器库之后查找该目录。
+- 不按 Qwen 大版本猜测词表，不联网下载，不自动信任自定义代码。遇到多个候选时用 `--tokenizer` 明确指定。用 `model-bench perf --dry-run` 查看实际选中的 `tokenizer` 路径。
+
+</details>
 
 <details>
 <summary>时长、请求数、预热和延迟阈值</summary>
@@ -260,35 +287,23 @@ model-bench perf --traffic recovery --rate 4 --duration 3m --warmup 5 --dry-run
 
 - **输入与生成**　`prefill` 测 1K、4K、8K、16K 输入和 1 个输出 token。声明 `ignore_eos` 后可用 `model-bench perf --preset decode --dry-run` 预览 128 输入与 256、512、1024、2048 定长输出。自定义多档长度时会测试所有输入和输出组合。
 - **缓存**　`low_reuse` 在前部改变文本，`shared_prefix` 在后部改变文本。比例只控制输入构造，真实命中需看服务端指标。`--corpus` 可指定 UTF-8 文本。固定种子便于复测，服务残留缓存仍可能影响结果。
-- **超长上下文**　有匹配分词器时，`model-bench perf --suite long-context --mode closed --concurrency 1 --dry-run` 按实际上下文上限筛选 128K、256K 和接近上限的长度。要同时做检索和寻优，改用 `run` 并准备独占窗口。专项最多 4 并发、8 在途。
+- **超长上下文**　有匹配分词器时，`model-bench perf --suite long-context --mode closed --concurrency 1 --dry-run` 按实际上下文上限筛选 128K、256K 和接近上限的长度。要同时做检索，改用 `run` 并指定负载。专项最多 4 并发、8 在途。
 - **流量变化**　`--traffic` 支持 `ramp`、`step`、`burst`、`spike`、`recovery`，`--rate` 为峰值。恢复测试按 25%、100%、25% 分段到达，不参与容量选点。
 - **回放**　先将脱敏后的 [trace.jsonl](configs/trace.jsonl) 放入 `datasets/`，执行 `model-bench perf --mode open --trace datasets/trace.jsonl --trace-speed 1 --dry-run`。每行含 `timestamp`、`scenario`、`body`，时间戳可用秒或带时区的 ISO 时间。`--trace-speed 2` 将间隔减半。回放不另加预热。Qwen4 可参考[关闭思考的轨迹](configs/trace-qwen4.jsonl)。
 - **监控**　`--metrics-url` 指向 vLLM 的 Prometheus 指标，`--hardware-url` 指向专属节点的 DCGM 指标。设备值取该地址暴露的所有设备中的最大值。客户端采样见 `client.json`。
 
 </details>
 
-### 自动寻优
+<details>
+<summary>可选的容量专项 · 仅在独占窗口使用 tune</summary>
 
-想知道日常该设多少并发，先用 `standard` 测混合流量。需要覆盖每种适用场景、两种缓存模式和全部已配置题库时，再用 Full 镜像跑 `full`。
+日常 `run` 和 `perf` 不执行寻优。旧的混合流量寻优保留在独立命令中，使用前确认分词器匹配并取得独占窗口。此专项没有半小时时限。
 
 ```bash
-model-bench run --preset standard --max-concurrency 16 --max-rate 6 --dry-run
-# 全量方案，以下写法为上面的 Bash 函数临时切换 Full 镜像
-MB_IMAGE=ghcr.io/ymm19212/model-bench:0.3.0-full model-bench run --preset full --dry-run
+model-bench tune --preset standard --max-concurrency 16 --max-rate 6 --dry-run
 ```
 
-两种方案都需要匹配的分词器和独占测试窗口。**全量验收可能持续数天。** 预览提示缺少独占窗口是正常的。确认现场允许独占、其他错误已解决后，将所选命令的 `--dry-run` 换成 `--exclusive`。该参数只声明已取得窗口，工具不会锁定 GPU。只做寻优与带压复验时，把 `run` 换成 `tune`。
-
-**怎样选推荐值？** Goodput 是每秒成功且满足延迟要求的请求数。在所有达标的实测档位中，工具先选 Goodput 达到合格峰值 95% 的最低负载，再复测稳定性与回答质量。例如，合格峰值为 100 请求/秒，首次达到 95 请求/秒的是并发 24，就先复验 24。开环与闭环分别给结论，报告中的 `≥` 表示只测到了下界。
-
-<details>
-<summary>从预热到正式推荐的判定条件</summary>
-
-1. **预热与稳态**　闭环每档预热至少 `max(min_requests, 2 × 并发)` 次，开环按目标速率预热。默认自适应预热要求连续 3 个窗口稳定，每窗至少 15 秒和 10 次成功完成。完成速率变异系数不超过 10%，首字中位数变异系数不超过 15%，并检查在途和排队趋势。`smoke`、`quick` 使用固定预热。
-2. **扫描与细化**　闭环按倍数递增，自动开环按闭环最大完成 RPS 的 20%、40%、60%、80%、90%、100%、110%、125% 选点。若只测自动开环且未提供速率，也会先做闭环校准。真实多轮对话只走闭环。混合负载要求每个子场景通过。
-3. **复测**　同一档位取有效轮次的中位数，关键档和相邻档重复测量。正式推荐要求关键档至少 3 轮，每轮至少 180 秒和 200 个请求，持续复测至少 1,800 秒。未稳态、计量不一致、样本不足或调度偏差过大时不能据此推荐。
-4. **质量复验**　同一批题在单并发和候选负载下配对评分。默认每类 300 对，基线与带压正确率均至少 80%。下降幅度的配对重采样区间上界和新增错误率的单侧 95% 置信上界均需满足默认 2 个百分点的限制。使用自己的业务题时，给 `run --preset standard` 加 `--dataset datasets/business.jsonl --business-probes`，先检查每类题量。
-5. **结果边界**　峰值吞吐可能出现在未达标档位。最大达标负载上方没有有效失败档时，只能报告下界。触发保护、复验未通过或质量不确定时，不给出正式推荐。
+查看预估时长后，将 `--dry-run` 换为 `--exclusive` 执行。该参数只声明已取得窗口。寻优按合格 Goodput 峰值的 95% 选择最低实测档，然后复测持续表现和带压质量。自备配对题可加 `--dataset datasets/business.jsonl`，默认每类需要 300 道。
 
 </details>
 
@@ -332,7 +347,7 @@ model-bench compare results/基线目录 results/对照目录 --output results/c
 | 配置和环境 | `manifest.json`、`config.yaml`、`environment.json`，压测计划另见 `plan.json` |
 | 接口和题目 | `functional/cases.json`、`evaluation/scores.json` |
 | 每一轮测量 | `performance/` 下的 `point.json`、`requests.jsonl`、`warmup.json`、`monitor.json` 和 `benchmark_data.db` |
-| 寻优过程 | `optimization/` 下的 `selection.json` |
+| 分组结果 | `optimization/` 下的 `selection.json` |
 
 退出码 `0` 表示所选流程完成，分数仍需对照验收标准。`1` 表示发现异常、缺测或未达标，`2` 表示配置、预检或执行错误，`124` 表示超过总时限，`130` 表示用户中断。
 
@@ -404,7 +419,7 @@ uv run --frozen ruff check modelbench tests scripts
 uv build
 ```
 
-测试用本地 HTTP 模拟服务。[性能引擎](modelbench/engine.py) 使用 EvalScope 1.16.0 的负载策略、客户端和统计流水线，ModelBench 管理预热、稳态、排空和[选点复验](modelbench/tune.py)。上游用法见 [EvalScope 压测示例](https://evalscope.readthedocs.io/zh-cn/latest/user_guides/stress_test/examples.html)。[接口用例](modelbench/verify.py)的组织方式参考 [Kimi Vendor Verifier](https://github.com/MoonshotAI/Kimi-Vendor-Verifier)。
+测试用本地 HTTP 模拟服务。[性能引擎](modelbench/engine.py) 使用 EvalScope 1.16.0 的负载策略、客户端和统计流水线，ModelBench 管理预热、稳态、排空和[分档测量](modelbench/tune.py)。上游用法见 [EvalScope 压测示例](https://evalscope.readthedocs.io/zh-cn/latest/user_guides/stress_test/examples.html)。[接口用例](modelbench/verify.py)的组织方式参考 [Kimi Vendor Verifier](https://github.com/MoonshotAI/Kimi-Vendor-Verifier)。
 
 使用与离线机系统、架构、Python 版本均匹配的联网机执行 `bash scripts/build_offline.sh`。该脚本会复制整个 `configs/`，分发前检查本地配置和敏感信息。将 `dist/offline/` 复制到目标机，在该目录安装。
 

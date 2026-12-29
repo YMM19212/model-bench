@@ -47,7 +47,7 @@ def diagnostics(points):
     if any(
         p.get("exposure_ratio") is not None and p["exposure_ratio"] < p["minimum_exposure"] for p in points
     ):
-        notes.append("部分开环轮次实际负载不足。有效轮次的中位发压率低于目标容差时，不用于名义容量选点。")
+        notes.append("部分开环轮次实际发压速率低于目标容差，请核对实发 RPS。")
     if any(p["errors"].get("reasoning_only") for p in points):
         notes.append("有请求仅返回思考内容，请检查输出上限、思考强度与解析器。")
     if any(p["cache"] == "shared_prefix" and p["cache_hit"] == 0 and p["valid"] for p in points):
@@ -55,7 +55,7 @@ def diagnostics(points):
     if any(p.get("input_calibration") == "estimated" for p in points):
         notes.append("未配置本地分词器，输入按字符数近似构造。请以服务返回的实际 token 分布为准。")
     if any(p.get("halt") for p in points):
-        notes.append("已触发停止保护，原因见逐轮结果。该轮不参与容量和候选值计算。")
+        notes.append("已触发停止保护，原因见逐轮结果。")
     if any(p["serving"].get("preemptions", 0) > 0 for p in points):
         notes.append("检测到请求抢占，检查 KV 缓存余量与上下文长度。")
     if any(p["serving"].get("waiting_max", 0) > 0 for p in points):
@@ -104,7 +104,27 @@ def timeline(path, point):
     return result
 
 
-def acceptance(manifest, checks, scores, studies, cfg):
+def scan_progress(plan, points):
+    """Count saved rounds directly, including incomplete studies on deadline."""
+    if plan.get("optimization") is not False:
+        return None
+    expected = plan["estimate"]["scenario_points"]
+    valid = sum(p["valid"] for p in points)
+    passed = sum(p["passed"] for p in points)
+    return dict(
+        planned=expected,
+        completed=len(points),
+        valid=valid,
+        passed=passed,
+        failed=valid - passed,
+        invalid=len(points) - valid,
+        missing=max(0, expected - len(points)),
+    )
+
+
+def acceptance(manifest, checks, scores, studies, cfg, progress=None):
+    if progress is not None:
+        return dict(qualified=False, notes=["固定档测试仅反映已测条件下的表现"])
     notes = []
     if manifest.get("state") != "finished":
         notes.append("运行存在异常、未达标或未完成")
@@ -157,10 +177,13 @@ def generate(root):
         )
     )
     count = dict(Counter(r["status"] for r in checks))
+    plan = optional("plan.json", {})
+    progress = scan_progress(plan, points)
     summary = dict(
-        plan=optional("plan.json", {}),
+        plan=plan,
+        scan_progress=progress,
         doctor=optional("doctor.json", {}),
-        acceptance=acceptance(manifest, checks, scores, studies, validated),
+        acceptance=acceptance(manifest, checks, scores, studies, validated, progress),
         run=root.name,
         manifest=manifest,
         environment=env,

@@ -66,10 +66,18 @@ def parser():
     ]:
         p = sub.add_parser(cmd, help=desc, description=desc, allow_abbrev=False)
         p.add_argument("-c", "--config", type=Path, help="指定 YAML，替代宿主机默认配置")
-        p.add_argument("--profile", choices=["quick", "full"])
+        p.add_argument(
+            "--profile",
+            choices=["quick", "full"],
+            help="单独指定预算和用例深度，30 分钟综合测试请用 run --preset full",
+        )
         p.add_argument("--target", help="使用已保存的 Qwen 目标")
         if cmd in PERF or cmd == "doctor":
-            p.add_argument("--preset", choices=list(presets.PRESETS))
+            p.add_argument(
+                "--preset",
+                choices=["standard"] if cmd == "tune" else list(presets.PRESETS),
+                help="独占窗口混合负载寻优" if cmd == "tune" else "测试方案，full 默认总时限 30 分钟",
+            )
         p.add_argument("--output-dir", type=Path, help="结果父目录")
         p.add_argument("--resume", type=Path, help="续测同配置的已有运行目录")
         p.add_argument("--base-url", "--url", help="服务根地址，包含 /v1")
@@ -83,9 +91,8 @@ def parser():
         p.add_argument("--max-model-len", type=int)
         p.add_argument("--thinking", type=csv, help="思考强度，用逗号分隔")
         p.add_argument("--stream", action=argparse.BooleanOptionalAction)
-        if cmd in ("run", "tune"):
-            p.add_argument("--business-probes", action=argparse.BooleanOptionalAction)
         if cmd == "tune":
+            p.add_argument("--business-probes", action=argparse.BooleanOptionalAction)
             p.add_argument("--dataset", type=Path)
         if cmd in ("eval", "run", "doctor"):
             p.add_argument("--bundle", type=Path, help="带 SHA256 清单的离线题库")
@@ -112,7 +119,11 @@ def parser():
             p.add_argument("--max-inflight", type=int)
             p.add_argument("--duration", type=seconds, help="单档时长，秒或 30s/5m/8h")
             p.add_argument("--max-point-time", type=seconds, help="单档补样时限")
-            p.add_argument("--max-time", type=seconds, help="本次执行总时限，超时停止")
+            p.add_argument(
+                "--max-time",
+                type=seconds,
+                help="本次执行总时限，--preset full 默认 30m，超时保留已完成结果",
+            )
             p.add_argument("--requests", type=int, help="每档精确测量请求数，含最后一批完成时间")
             p.add_argument("--max-requests", type=int, help="含预热的单档保护上限")
             p.add_argument("--progress-interval", type=float, help="进度间隔秒数，0 关闭")
@@ -238,7 +249,7 @@ def performance(data, args):
     if args.max_rate is not None:
         op["max_rate"] = args.max_rate
     if args.preset and not args.rate and args.max_rate is not None:
-        op["rates"] = [min(float(r), args.max_rate) for r in op.get("rates", [])]
+        op["rates"] = sorted({min(float(r), args.max_rate) for r in op.get("rates", [])})
     if args.preset and not args.concurrency and args.max_concurrency is not None:
         closed["levels"] = [v for v in closed.get("levels", []) if v <= args.max_concurrency]
     if args.scene and args.preset and not args.suite:
@@ -287,7 +298,7 @@ def performance(data, args):
             args.mode = "both"
         elif args.rate or args.arrival:
             args.mode = "open"
-        elif args.concurrency or (scan and (shape or not args.config and not args.preset)):
+        elif args.concurrency or (scan and not args.preset and (shape or not args.config)):
             args.mode = "closed"
     if shape:
         names = []
@@ -304,12 +315,9 @@ def performance(data, args):
                 gen["reasoning_effort"] = gen.get("reasoning_effort", ["default"])[:1]
     if (
         scan
+        and not args.preset
         and not args.suite
-        and (
-            shape
-            or not args.preset
-            and (not args.config or os.getenv("MODELBENCH_CONFIG") == str(args.config))
-        )
+        and (shape or not args.config or os.getenv("MODELBENCH_CONFIG") == str(args.config))
     ):
         if not args.concurrency and (
             shape or (not closed.get("levels") and not data["target"].get("exclusive"))
@@ -419,10 +427,10 @@ def resolve(args):
             target.pop(key, None)
     if args.tokenizer:
         target["trust_local_tokenizer"] = False
-    elif not target.get("tokenizer_path") and infer(target.get("model", "")):
-        auto = targets.home() / "tokenizers" / target["model"].split("/")[-1]
-        if auto.is_dir():
-            target.update(tokenizer_path=str(auto.resolve()), trust_local_tokenizer=False)
+    elif not target.get("tokenizer_path"):
+        auto = targets.find_tokenizer(target.get("model", ""))
+        if auto:
+            target.update(tokenizer_path=str(auto), trust_local_tokenizer=False)
     set_options(
         target,
         trust_local_tokenizer=args.trust_local_tokenizer,
@@ -437,23 +445,19 @@ def resolve(args):
     )
     args.preset = getattr(args, "preset", None)
     presets.apply(data, args)
-    args.optimize = (
-        args.command == "tune" or args.command == "run" and args.preset not in ("smoke", "quick")
-    )
+    args.optimize = args.command == "tune"
     set_options(data.setdefault("generation", {}), reasoning_effort=args.thinking, stream=args.stream)
     if args.command in PERF:
         performance(data, args)
     if args.command == "verify" and args.functional_suites:
         data.setdefault("functional", {})["suites"] = args.functional_suites
-    if args.command in ("run", "tune"):
+    if args.command == "tune":
         set_options(data.setdefault("optimization", {}), business_probes=args.business_probes)
-        if args.command == "tune" and args.dataset:
+        if args.dataset:
             data.setdefault("evaluation", {})["business_file"] = args.dataset.resolve()
             data["optimization"]["business_probes"] = True
-        if args.command == "tune" and args.dataset and args.business_probes is False:
+        if args.dataset and args.business_probes is False:
             raise ValueError("tune 的 --dataset 用于业务配对，与 --no-business-probes 冲突")
-        if args.business_probes and not args.optimize:
-            raise ValueError("业务配对复验只用于自动寻优")
     if args.command in ("run", "eval", "doctor"):
         e = data.setdefault("evaluation", {})
         if args.bundle:
