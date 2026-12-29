@@ -3,6 +3,11 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      reuse_amd64:
+        description: Add ARM64 to an existing version without rebuilding its AMD64 images
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -13,9 +18,17 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  publish:
+  build:
     if: github.ref_type == 'tag' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main')
-    runs-on: ubuntu-24.04
+    strategy:
+      max-parallel: 1
+      matrix:
+        arch: ${{ fromJSON(inputs.reuse_amd64 && '["arm64"]' || '["arm64","amd64"]') }}
+    runs-on: ${{ matrix.arch == 'arm64' && 'ubuntu-24.04-arm' || 'ubuntu-24.04' }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
@@ -26,6 +39,7 @@ jobs:
         with:
           python-version: '3.12'
       - name: Check version and prepare pinned local build inputs
+        id: version
         shell: bash
         run: |
           set -euo pipefail
@@ -36,28 +50,30 @@ jobs:
           else
             git diff --exit-code "v$version" HEAD -- modelbench pyproject.toml Dockerfile uv.lock packaging/install_deps.py
           fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "VERSION=$version" >> "$GITHUB_ENV"
           echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
           python -m pip install --disable-pip-version-check --no-deps packaging==26.4
-          python packaging/fetch.py amd64
+          python packaging/fetch.py "$ARCH"
       - name: Build and check both variants before publishing
         shell: bash
         run: |
           set -euo pipefail
           for variant in lite full; do
-            ref="$IMAGE:$VERSION-$variant"
-            docker build --platform linux/amd64 --network none --pull=false --provenance=false \
+            ref="$IMAGE:$VERSION-$variant-$ARCH"
+            docker build --platform "linux/$ARCH" --network none --pull=false --provenance=false \
               --build-arg "VARIANT=$variant" \
               --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
               --label "org.opencontainers.image.revision=$GITHUB_SHA" \
               --label "org.opencontainers.image.version=$VERSION" \
               --label "org.opencontainers.image.description=ModelBench $variant for Qwen serving benchmarks" \
               -t "$ref" .
+            [[ $(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$ref") == "linux/$ARCH" ]]
             docker run --rm --pull=never --network none "$ref" --version
             docker run --rm --pull=never --network none "$ref" run --preset smoke --model Qwen3-8B --dry-run
           done
-          docker run --rm --pull=never --network none --entrypoint python "$IMAGE:$VERSION-full" -m pip check
-      - name: Publish versioned and rolling tags
+          docker run --rm --pull=never --network none --entrypoint python "$IMAGE:$VERSION-full-$ARCH" -m pip check
+      - name: Push tested architecture images
         shell: bash
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -67,11 +83,44 @@ jobs:
           printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
           unset GH_TOKEN
           for variant in lite full; do
-            docker push "$IMAGE:$VERSION-$variant"
+            docker push "$IMAGE:$VERSION-$variant-$ARCH"
           done
-          for variant in lite full latest; do
-            source=$variant
-            if [[ $variant == latest ]]; then source=lite; fi
-            docker tag "$IMAGE:$VERSION-$source" "$IMAGE:$variant"
-            docker push "$IMAGE:$variant"
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - name: Verify both platforms and publish multi-platform tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.build.outputs.version }}
+          REUSE_AMD64: ${{ inputs.reuse_amd64 }}
+        run: |
+          set -euo pipefail
+          IMAGE="ghcr.io/${GITHUB_REPOSITORY,,}"
+          trap 'docker logout ghcr.io' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          declare -A amd arm
+          for variant in lite full; do
+            ref="$IMAGE:$VERSION-$variant"
+            src="$ref-amd64"
+            if [[ "$REUSE_AMD64" == true ]]; then src="$ref"; fi
+            docker buildx imagetools inspect --raw "$src" > amd.json
+            if jq -e '.manifests' amd.json >/dev/null; then
+              amd[$variant]=$(jq -er '.manifests[] | select(.platform.os=="linux" and .platform.architecture=="amd64") | .digest' amd.json)
+            else
+              amd[$variant]="sha256:$(sha256sum amd.json | cut -d' ' -f1)"
+            fi
+            arm[$variant]="sha256:$(docker buildx imagetools inspect --raw "$ref-arm64" | sha256sum | cut -d' ' -f1)"
+            docker buildx imagetools create --dry-run "$IMAGE@${amd[$variant]}" "$IMAGE@${arm[$variant]}" |
+              jq -e '[.manifests[].platform | [.os,.architecture]] == [["linux","amd64"],["linux","arm64"]]'
+          done
+          for variant in lite full; do
+            tags=(-t "$IMAGE:$VERSION-$variant" -t "$IMAGE:$variant")
+            if [[ "$variant" == lite ]]; then tags+=(-t "$IMAGE:latest"); fi
+            docker buildx imagetools create "${tags[@]}" "$IMAGE@${amd[$variant]}" "$IMAGE@${arm[$variant]}"
+            docker buildx imagetools inspect "$IMAGE:$VERSION-$variant"
           done
