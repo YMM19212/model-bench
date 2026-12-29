@@ -10,7 +10,7 @@
 
 ## 从 GitHub Container Registry 运行
 
-镜像支持 Linux AMD64。Lite 用于性能、功能、业务题和长文检索，Full 增加 EvalScope 标准评测依赖。默认标签 `latest` 对应 Lite。复现实验时请固定版本或镜像摘要。
+镜像支持 Linux AMD64（x86_64）和 ARM64（aarch64）。两种架构共用以下标签，Docker 默认选择本机架构。Lite 用于性能、功能、业务题和长文检索，Full 增加 EvalScope 标准评测依赖。默认标签 `latest` 对应 Lite。复现实验时请固定版本或镜像摘要。
 
 ```bash
 docker pull ghcr.io/ymm19212/model-bench:0.3.0-lite
@@ -28,13 +28,13 @@ docker run --rm --network host --user "$(id -u):$(id -g)" \
   --output-dir /results --dry-run
 ```
 
-Docker Desktop 访问宿主机时可去掉 `--network host`，地址换为 `http://host.docker.internal:8000/v1`。Apple Silicon 需加 `--platform linux/amd64`，模拟执行仅适合联调。镜像不包含模型、分词器、用户配置或外部题库。需要精确长度时将对应分词器目录只读挂载到 `/tokenizer`，并给测试命令加 `--tokenizer /tokenizer`。服务密钥通过 Docker 的 `-e MODEL_API_KEY` 和程序的 `--api-key-env MODEL_API_KEY` 传入。
+Docker Desktop 访问宿主机时可去掉 `--network host`，地址换为 `http://host.docker.internal:8000/v1`。Apple Silicon 默认使用 ARM64。若要在其他架构的机器上预下载 ARM64 镜像，可执行 `docker pull --platform linux/arm64 ghcr.io/ymm19212/model-bench:0.3.0-lite`。镜像不包含模型、分词器、用户配置或外部题库。需要精确长度时将对应分词器目录只读挂载到 `/tokenizer`，并给测试命令加 `--tokenizer /tokenizer`。服务密钥通过 Docker 的 `-e MODEL_API_KEY` 和程序的 `--api-key-env MODEL_API_KEY` 传入。
 
 配置示例统一使用本机回环地址。建议把本地专用配置保存为 `configs/name.local.yaml`，该后缀已排除在 Git 和源码发行包外。请勿提交密钥、服务地址或包含业务内容的报告。
 
 ## Docker 离线版
 
-Linux AMD64 推荐选 Lite。安装步骤、目录约定和运行示例见 [离线安装与使用](packaging/README.md)。配置和分词器放在宿主机。安装后直接执行以下命令。
+常规压测推荐选 Lite。安装步骤、目录约定和运行示例见 [离线安装与使用](packaging/README.md)。配置和分词器放在宿主机。安装后直接执行以下命令。
 
 ```bash
 model-bench --version
@@ -131,11 +131,13 @@ python scripts/check_qwen.py --trust-local-qwen4 local/qwen4
 ```bash
 bash packaging/build.sh lite amd64
 bash packaging/build.sh full amd64
+bash packaging/build.sh lite arm64
+bash packaging/build.sh full arm64
 ```
 
 [下载脚本](packaging/fetch.py) 从 Google 的 Docker Hub 缓存按固定摘要取 Python 3.12.16 slim-bookworm，从 uv.lock 选取 Linux CPython 3.12 依赖，逐个核验 SHA256。两版共享 local/docker 下的构建输入，缓存完整后可断网重建。[Dockerfile](Dockerfile) 分阶段安装，构建时关闭网络，镜像排除工具链、开发环境、构建输入、分词器、配置和测试记录。Lite 按实际性能调用路径裁剪上游依赖，仅供本工具使用。Full 保留锁定的运行依赖，构建时另做 pip check。升级锁文件或 EvalScope 后应复核两版。
 
-输出为 dist 下的 tar 和 .sha256。独立分词器取自 local/qwen4 的指定文件，源码包不包含该目录。脚本也接受 arm64 参数，本次交付仅验证 amd64。镜像打包后可用 [本地模拟联调脚本](packaging/smoke.py) 检验两版，需两版镜像、Docker、项目虚拟环境和 local/qwen4。脚本只在回环地址启动模拟服务，不使用实际模型。
+输出为 dist 下的 tar 和 .sha256。独立分词器取自 local/qwen4 的指定文件，源码包不包含该目录。离线包按架构分别制作，请选择与目标 Docker 主机一致的架构。镜像打包后可用 [本地模拟联调脚本](packaging/smoke.py) 检验两版，需两版镜像、Docker、项目虚拟环境和 local/qwen4。脚本只在回环地址启动模拟服务，不使用实际模型。
 
 ```bash
 .venv/bin/python packaging/smoke.py

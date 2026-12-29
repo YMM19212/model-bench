@@ -1,10 +1,10 @@
 # ModelBench 离线安装与使用
 
-默认交付 Linux AMD64（Intel、AMD、海光等 x86_64 服务器），需 Bash 和可运行 Linux 容器的 Docker。现场无需 Python、互联网、CUDA、模型权重或 GPU。镜像通过 HTTP 测试已有推理服务。正式性能数据请在原生架构的发压机采集。
+支持 Linux AMD64（x86_64）和 ARM64（aarch64），需 Bash 和可运行 Linux 容器的 Docker。现场无需 Python、互联网、CUDA、模型权重或 GPU。镜像通过 HTTP 测试已有推理服务。正式性能数据请在原生架构的发压机采集。
 
 ## 安装和预览
 
-复制一个版本的 tar 与同名 .sha256 到服务器。以 Lite 版为例，在文件所在目录执行以下命令。
+复制一个版本的 tar 与同名 .sha256 到服务器。以下以 AMD64 Lite 离线包为例。ARM64 主机请使用 ARM64 离线包，并将示例文件名、目录名和本地镜像标签中的 `amd64` 换成 `arm64`。
 
 ```bash
 sha256sum -c model-bench-0.3.0-lite-linux-amd64.tar.sha256

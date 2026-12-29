@@ -2,15 +2,16 @@
 # ModelBench Docker launcher. Installed defaults are inserted below this line.
 set -euo pipefail
 home=${MODELBENCH_HOME:-${installed_home:-/data/model-bench}}
-platform=${MODELBENCH_PLATFORM:-${installed_platform:-linux/amd64}}
+platform=${MODELBENCH_PLATFORM:-${installed_platform:-}}
 image=${MODELBENCH_IMAGE:-${installed_image:-model-bench:lite}}
 network=host
 if [[ $(uname -s) == Darwin ]]; then network=bridge; fi
 home=$(cd "$home" && pwd -P)
 if [[ $(uname -s) == Linux && -f /etc/localtime ]]; then timezone=(-v /etc/localtime:/etc/localtime:ro); else timezone=(); fi
-opts=(--rm --pull=never --init ${timezone[@]+"${timezone[@]}"} --platform "$platform" --network "${MODELBENCH_NETWORK:-$network}"
+opts=(--rm --pull=never --init ${timezone[@]+"${timezone[@]}"} --network "${MODELBENCH_NETWORK:-$network}"
       --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges
       -e "MODELBENCH_OUTPUT_DIR=$home/results" -e "MODELBENCH_HOME=$home" -e "MODELBENCH_IMAGE=$image" -e MODELBENCH_CONTAINER=1)
+if [[ -n "$platform" ]]; then opts+=(--platform "$platform"); fi
 if [[ $(uname -s) == Darwin ]]; then
     zone=$(readlink /etc/localtime || true)
     if [[ $zone == */zoneinfo/* ]]; then opts+=(-e "TZ=${zone##*/zoneinfo/}"); fi

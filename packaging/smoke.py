@@ -91,8 +91,10 @@ threading.Thread(target=http.serve_forever, daemon=True).start()
 def run(*args, full=False, api=True):
     env = {k: v for k, v in os.environ.items() if not k.startswith("MODELBENCH_")}
     env.update(MODEL_API_KEY="mock-test", MODELBENCH_HOME=str(home))
-    if full:
-        env["MODELBENCH_IMAGE"] = "model-bench:full"
+    variant = "full" if full else "lite"
+    env["MODELBENCH_IMAGE"] = os.environ.get(
+        f"MODELBENCH_{variant.upper()}_IMAGE", f"model-bench:{variant}"
+    )
     flags = (
         ["--base-url", f"http://{host}:{http.server_port}/v1", "--api-key-env", "MODEL_API_KEY"]
         if api
