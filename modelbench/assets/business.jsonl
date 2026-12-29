@@ -1,0 +1,6 @@
+{"id":"extract-1","category":"文档抽取","prompt":"文档登记编号为 306，部门为水务。请只输出一个 JSON 对象，包含整数 id 和字符串 department。","expected":{"id":306,"department":"水务"}}
+{"id":"ticket-1","category":"工单分类","prompt":"从“市政、公交、绿化”选择一类，只返回分类名。工单：公交车到站不停，要求处理。","expected":"公交"}
+{"id":"qa-1","category":"知识库问答","prompt":"仅依据材料：服务中心周日闭馆，周六营业至 18:30。周六几点结束营业？仅返回 HH:MM。","expected":"18:30"}
+{"id":"ticket-2","category":"工单分类","prompt":"从“排水、供电、环卫”选择一类，仅输出类别。来电称：雨后下水口堵塞，路面积水深。","expected":"排水"}
+{"id":"extract-2","category":"文档抽取","prompt":"从“登记编号 714，部门 交通”中提取数据。只输出 JSON，键为 id（整数）、department（字符串）。","expected":{"id":714,"department":"交通"}}
+{"id":"qa-2","category":"知识库问答","prompt":"材料：图书证有效期为3年，借阅期为14天。请问借阅期多少天？只输出阿拉伯数字。","expected":"14"}

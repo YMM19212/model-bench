@@ -1,0 +1,26 @@
+# Qwen4 服务示例。换服务时同步修改地址、模型、分词器与能力声明。
+name: qwen4
+target:
+  base_url: http://127.0.0.1:8000/v1
+  model: qwen4-35b-a3b
+  model_profile: qwen4
+  tokenizer_path: ../tokenizers/qwen4
+  # 仅对已审查的本地分词器代码开启
+  trust_local_tokenizer: true
+  max_model_len: 524288
+  timeout: 420
+  exclusive: false
+  # api_key_env: MODEL_API_KEY
+  # metrics_url: http://127.0.0.1:8000/metrics
+  capabilities: [streaming, parameters, usage, multi_turn, tool_call, structured_output, thinking, vision, ignore_eos, strict_context]
+generation:
+  reasoning_effort: ["off"]
+performance:
+  modes: [closed]
+  workloads: [normal_chat]
+  warmup: {enabled: true, adaptive: true, min_requests: 10, max_seconds: 180}
+  closed: {max_concurrency: 128}
+  open: {arrival: poisson, max_rate: 100, max_inflight: 256}
+evaluation:
+  offline: true
+  datasets: [business]

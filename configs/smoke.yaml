@@ -1,0 +1,26 @@
+name: qwen4-smoke
+target:
+  base_url: http://127.0.0.1:8000/v1
+  model: qwen4-35b-a3b
+  # metrics_url: http://127.0.0.1:8000/metrics
+  model_profile: qwen4
+  tokenizer_path: ../local/qwen4
+  trust_local_tokenizer: true
+  max_model_len: 524288
+  exclusive: false
+  timeout: 30
+  capabilities: [streaming, parameters, usage, multi_turn, tool_call, structured_output, thinking, vision, ignore_eos, strict_context]
+generation: {reasoning_effort: ["off"], temperature: 0}
+performance:
+  workloads: [short_chat]
+  shapes:
+    short_chat: {input_tokens: 1024, output_tokens: 128}
+  closed: {max_concurrency: 2, levels: [1, 2]}
+  open: {arrival: fixed, rates: [1,2], max_rate: 2, max_inflight: 6}
+  warmup: {enabled: true, adaptive: false, min_requests: 2}
+  max_requests: 150
+  max_point_seconds: 18
+  sample_interval: 0.5
+quick: {duration: 5, min_requests: 4, sustain: 10, eval_limit: 4}
+optimization: {repetitions: 2, quality_check: true, quality_per_class: 3, max_refinements: 0}
+evaluation: {datasets: [business, general_mcq, needle_haystack], offline: true}

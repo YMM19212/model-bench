@@ -1,0 +1,142 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{cfg.name}} · 模型测试报告</title>
+{% include 'style.html' %}
+</head><body>
+{% set env=data.environment %}{% set quick=data.manifest.profile=='quick' %}
+{% set p=data.points %}{% set checks=data.checks %}{% set scores=data.scores %}
+{% set count=data.counts %}{% set failed=count.get('FAIL',0)+count.get('ERROR',0) %}
+{% set curves=data.studies|selectattr('table')|list %}
+{% set modes={'open':'开环','closed':'闭环','replay':'回放'} %}
+{% set stages={'scan':'扫描','refine':'细测','repeat':'复测','sustain':'持续','quality':'质量','replay':'回放'} %}
+<nav><div class="shell"><b>Model<i>Bench</i></b><a href="#overview">总览</a>{% if p %}<a href="#capacity">容量</a><a href="#perf">性能</a><a href="#monitor">监控</a>{% endif %}{% if checks %}<a href="#protocol">接口</a>{% endif %}{% if scores %}<a href="#scores">能力</a>{% endif %}<a href="#env">环境</a></div></nav>
+<main id="overview">
+<header><div class="eyebrow">推理服务评测 &nbsp; / &nbsp; {{data.manifest.get('preset') or ('快速预算' if quick else '完整预算')}} &nbsp; / &nbsp; {{data.manifest.command}}</div>
+<h1>{{cfg.target.model}}</h1>
+<div class="muted">{{data.manifest.created}}　 · 　EvalScope {{env.evalscope|default('—')}}　 · 　{{cfg.target.deployment.get('gpu','设备未指定')}}{% if cfg.target.deployment.get('tp') %}　 · 　TP {{cfg.target.deployment.tp}}{% endif %}　 · 　{{cfg.target.max_model_len|num(0)}} token 上下文</div></header>
+{% if data.manifest.state in ('error','interrupted','running') %}<div class="note">本次运行尚未完整结束。以下为已保存的部分结果。{{data.manifest.get('error','')}}</div>{% endif %}
+{% if data.manifest.command=='run' %}<section><b>{{'综合验收通过' if data.acceptance.qualified else '未取得综合验收结论'}}</b>　{{data.acceptance.notes | join(' · ')}}</section>{% endif %}
+{% if data.doctor %}<section><b>环境诊断</b>{% for msg in data.doctor.errors + data.doctor.warnings %}<p>{{msg}}</p>{% endfor %}</section>{% endif %}
+<div class="cards">
+<div class="stat"><small>推理预检</small><b class="{{ 'ok' if env.chat_ok else 'muted' if env.local_only else 'bad' }}">{{'仅本地' if env.local_only else '正常' if env.chat_ok else '未通过'}}</b><small>首请求 {{env.get('first_request_ms')|num(1)}} ms</small></div>
+<div class="stat"><small>有效测量轮次</small><b>{% if p %}{{p|selectattr('valid')|list|length}} / {{p|length}}{% else %}未执行{% endif %}</b><small>窗口内发出 {{p|sum(attribute='requests')|num(0)}} 个请求</small></div>
+<div class="stat"><small>接口用例通过</small><b class="{{'bad' if failed or count.get('SKIP',0)==checks|length else 'ok'}}">{% if checks|length>count.get('SKIP',0) %}{{count.get('PASS',0)}} / {{checks|length-count.get('SKIP',0)}}{% else %}未执行{% endif %}</b><small>{{failed}} 项异常 · {{count.get('SKIP',0)}} 项跳过</small></div>
+<div class="stat"><small>能力评测已完成</small><b>{% if scores %}{{scores|selectattr('status','equalto','OK')|list|length}} / {{scores|length}}{% else %}未执行{% endif %}</b><small>按任务分别评分</small></div></div>
+{% if failed %}<div class="note"><a href="#protocol">{{failed}} 项接口校验未通过，请先核对失败项。</a> 负载建议仅适用于通过验证的使用方式。</div>{% endif %}
+{% if quick and p and data.manifest.get('suite')!='replay' %}<div class="note">本次为快测，候选值只适用于已测范围。样本量不足 1,000 时，P99 仅供参考。正式上线前请使用业务目标与完整验收配置复测。</div>{% endif %}
+{% if p|selectattr('halt','defined')|list %}<div class="note">已触发停止保护。请查看逐轮结果中的原因，触发保护的轮次不参与选点。</div>{% endif %}
+{% for s in data.studies if s.status=='场景预热失败' %}<div class="note">{{s.key}} 场景预热失败，原因见对应目录的 scene_warmup_failed.json。</div>{% endfor %}
+{% if p %}
+{% if data.manifest.get('suite')=='replay' %}
+<h2 id="capacity">时间戳回放</h2>
+<section>回放速度 {{cfg.performance.trace_speed|num}} 倍 · 成功 {{p|sum(attribute='success')}} / {{p|sum(attribute='requests')}} 个请求。回放保留样本的时间间隔和生成参数，结果不用于容量寻优。</section>
+{% else %}
+<h2 id="capacity">承载能力与推荐负载</h2>
+<section>
+<div class="scroll"><table><thead><tr><th>场景 · 模式 · 缓存</th><th>发压</th><th>最大达标负载</th><th>保守档</th><th>拐点</th><th>峰值输出 tok/s</th><th>达标 Goodput 峰值</th><th>{{'复验候选' if quick else '复验推荐'}}</th><th class="left">判定</th></tr></thead><tbody>
+{% for s in data.studies %}<tr><td>{{s.scene}} · {{s.effort}} · {{s.cache}}</td><td>{{modes[s.mode]}}</td><td>{{'≥ ' if s.bound_only else ''}}{{s.capacity|num(4)}}</td><td>{{s.conservative|num(4)}}</td><td>{{s.knee|num(4)}}</td><td>{{s.peak.output_tps|num if s.peak else '—'}}</td><td>{{s.best_goodput|num if s.mode!='replay' else '—'}}</td><td><b>{{s.recommended|num(4)}}</b>{% if s.fallback is defined %} 降档 {{s.fallback|num}}{% endif %}</td><td class="left">{{s.status}}</td></tr>{% endfor %}
+</tbody></table></div>
+<small>保守档取低于候选的最高已达标档，未经独立复验。闭环负载为并发数，开环负载为请求/秒。≥ 表示只验证了下界。候选取达到最高达标 Goodput {{cfg.optimization.target_ratio|pct}} 的最低合格负载，持续测试与配对质量复验单独列出。</small>
+</section>
+{% endif %}
+<div class="row"><h2 id="perf">负载与响应</h2>{% if curves %}<select id="study" aria-label="测试场景">{% for s in curves %}<option value="{{s.key}}">{{modes[s.mode]}} · {{s.scene}} · {{s.effort}} · {{s.cache}}</option>{% endfor %}</select>{% endif %}</div>
+{% if curves %}
+<div class="pair"><div class="panel"><h3>有效吞吐和完成速率 <span class="unit">请求 / 秒</span></h3><div id="good" class="chart"></div></div><div class="panel"><h3>输出吞吐 <span class="unit">token / 秒</span></h3><div id="tokens" class="chart"></div></div></div>
+<div class="pair"><div class="panel"><h3>首个有效输出 <span class="unit">P95 · ms</span></h3><div id="latency" class="chart"></div></div><div class="panel"><h3>端到端延迟 <span class="unit">P95 · 秒</span></h3><div id="e2e" class="chart"></div></div></div>
+{% endif %}
+<section><div class="row"><h3>逐轮结果</h3><select id="filter" aria-label="筛选测量结果"><option value="">全部测量</option><option value="invalid">仅未达标</option><option value="main">仅扫描及复测</option></select></div>
+<div class="scroll"><table id="runs"><thead><tr><th>场景 / 轮次</th><th>负载</th><th>请求</th><th>成功率</th><th>有效 RPS</th><th>输出 tok/s</th><th>首字 ms</th><th>首答 ms</th><th>TPOT ms</th><th>总耗时 s</th><th>排空 s</th><th class="left">结论</th></tr></thead><tbody>
+{% for r in p %}
+<tr data-pass="{{1 if r.passed else 0}}" data-main="{{1 if r.stage in ('scan','refine','repeat') else 0}}"><td>{{r.scene}} · {{modes[r.mode]}} · {{stages[r.stage]}}<br><small>{{r.effort}} · {{r.cache}} · {{r.folder}}</small></td><td>{{r.load|num(4)}}</td><td>{{r.requests}}</td><td>{{r.success_rate|pct}}</td><td>{{r.goodput|num}}</td><td>{{r.output_tps|num}}</td><td>{{r.stats.ttft_ms.p95|num(1)}}</td><td>{{r.stats.visible_ms.p95|num(1)}}</td><td>{{r.stats.tpot_ms.p95|num}}</td><td>{{(r.stats.e2e_ms.p95/1000)|num if r.stats.e2e_ms.p95 is not none else '—'}}</td><td>{{r.drain_s|num}}</td><td class="wrap">{% if r.passed %}<span class="flag PASS">通过</span>{% else %}<span class="flag FAIL">{{'不达标' if r.valid else '无效'}}</span> {{r.reasons|join(' · ')}}{% endif %}</td></tr>
+{% endfor %}</tbody></table></div><small>延迟均取 P95，首字包含有效思考和工具分片，首答只统计可见正文。吞吐按测量请求中窗口内成功完成的请求计算，Goodput 按窗口内发出且最终满足全部适用时延目标的请求计算。回放的负载表示时间倍率。</small></section>
+{% if data.studies|selectattr('checks')|list %}
+<h2>负载下的回答质量</h2><section><div class="scroll"><table><thead><tr><th>场景 / 配对任务</th><th>负载</th><th>配对数</th><th>单并发</th><th>带压</th><th>下降百分点</th><th>重采样区间</th><th>新增错误 95% 上界（百分点）</th><th>判定</th></tr></thead><tbody>
+{% for s in data.studies %}{% for c in s.get('checks',[]) %}{% for category,v in c.quality.items() %}<tr><td>{{s.scene}} · {{modes[s.mode]}} · {{s.effort}} · {{s.cache}} · {{category}}</td><td>{{c.load|num}}</td><td>{{v.n}}</td><td>{{v.get('baseline')|pct}}</td><td>{{v.get('loaded')|pct}}</td><td>{{v.get('drop_pp')|num}}</td><td>{% if v.ci95 is defined %}[{{v.ci95[0]|num}}, {{v.ci95[1]|num}}]{% else %}—{% endif %}</td><td>{{v.loss_upper95_pp|num}}</td><td><span class="flag {{v.status}}">{{v.status}}</span></td></tr>{% else %}<tr><td>{{s.key}}</td><td>{{c.load}}</td><td colspan="6">{{c.get('note','持续测试未通过或质量复验未启用')}}</td></tr>{% endfor %}{% endfor %}{% endfor %}</tbody></table></div><small>同题配对重采样区间反映观测样本差异，少量全对样本无法证明模型在其他问题上同样稳定。</small></section>
+{% endif %}
+<h2>发压与样本可信度</h2><section><div class="scroll"><table><thead><tr><th>轮次</th><th>计划 RPS</th><th>发出 RPS</th><th>完成 RPS</th><th>联合达标</th><th>成功率下界</th><th>客户端 CPU 峰值 %</th><th>内存峰值 MiB</th><th>恢复等待 s</th></tr></thead><tbody>
+{% for r in p %}<tr><td>{{r.key}} · {{r.folder}}</td><td>{{r.scheduled_rps|num}}</td><td>{{r.actual_rps|num}}</td><td>{{r.completed_rps|num}}</td><td>{{r.get('joint_rate')|pct}}</td><td>{{r.get('success_lower95')|pct}}</td><td>{{r.get('client',{}).get('cpu_pct_max')|num}}</td><td>{{r.get('client',{}).get('rss_mb_max')|num}}</td><td>{{r.recovery_after_s|num}}</td></tr>{% endfor %}
+</tbody></table></div><small>成功率取独立二项假设下单侧 95% 置信下界。时序相关会降低有效样本量。联合达标要求一条请求同时满足全部适用阈值。CPU 按单核 100% 计。</small></section>
+{% if p|selectattr('segments')|list %}<h2>分段表现</h2><section><div class="scroll"><table><thead><tr><th>轮次</th><th>分段</th><th>目标 RPS</th><th>请求</th><th>Goodput</th><th>端到端中位 ms</th><th>持续测试首字或总时延中位 ms</th></tr></thead><tbody>
+{% for r in p %}{% for seg in r.segments %}<tr><td>{{r.key}} · {{r.folder}}</td><td>{{loop.index}}</td><td>{{seg.target_rps|num}}</td><td>{{seg.n}}</td><td>{{seg.goodput|num}}</td><td>{{seg.e2e_p50|num}}</td><td>{{seg.latency|num}}</td></tr>{% endfor %}{% endfor %}
+</tbody></table></div></section>{% endif %}
+<h2 id="monitor">监控与压力诊断</h2>
+<section>{% for line in data.diagnostics %}<p>{{line}}</p>{% endfor %}<div class="row"><h3>查看单轮时序</h3><select id="point" aria-label="测量轮次">{% for r in p %}<option value="{{loop.index0}}">{{r.key}} · {{r.folder}}</option>{% endfor %}</select></div>
+<div id="roundFacts" class="muted"></div>
+<div class="pair"><div><h3 class="item">并发与等待 <span class="unit">请求数</span></h3><div id="inflight" class="chart"></div></div><div><h3 class="item">KV 缓存与推测解码 <span class="unit">百分比</span></h3><div id="resources" class="chart"></div></div></div>
+<h3>单轮分布</h3><div class="scroll"><table><thead><tr><th>指标</th><th>样本数</th><th>均值</th><th>P50</th><th>P90</th><th>P95</th><th>P99</th><th>最大值</th></tr></thead><tbody id="distribution"></tbody></table></div>
+<small>ITL 为相邻有效流式分片间隔。单个分片可能包含多个 token。单个指标少于 1,000 个样本时，P99 仅供参考。</small>
+<h3 class="item">单轮场景达标情况</h3>
+<div class="scroll"><table><thead><tr><th>子场景</th><th>有效 / 请求</th><th>成功率</th><th>首字 ms</th><th>首答 ms</th><th>TPOT ms</th><th>总耗时 ms</th></tr></thead><tbody id="thresholds"></tbody></table></div>
+<small>延迟列显示 P95 实测值 / 上限，成功率门槛 {{cfg.slo.success_rate|pct}}。未设门槛和不适用的指标显示为横线。</small>
+<h3 class="item">各轮服务端指标</h3>
+<div class="scroll"><table><thead><tr><th>阶段</th><th>实际 RPS</th><th>调度 P95 ms</th><th>等待峰值</th><th>排队 ms</th><th>Prefill ms</th><th>Decode ms</th><th>KV 峰值</th><th>前缀命中</th><th>MTP 接受率</th><th>恢复块</th><th>GPU 峰值 %</th><th>显存峰值 MiB</th><th>功耗峰值 W</th><th>温度峰值 ℃</th></tr></thead><tbody>
+{% for r in p %}{% set m=r.serving %}<tr><td>{{modes[r.mode]}} · {{r.scene}} · {{r.effort}} · {{r.cache}} · {{r.folder}}</td><td>{{r.actual_rps|num}}</td><td>{{r.stats.lag_ms.p95|num}}</td><td>{{m.get('waiting_max')|num}}</td><td>{{m.get('queue_ms')|num}}</td><td>{{m.get('prefill_ms')|num}}</td><td>{{m.get('decode_ms')|num}}</td><td>{{m.get('kv_max')|pct}}</td><td>{{r.cache_hit|pct}}</td><td>{{m.get('mtp_acceptance')|pct}}</td><td>{{m.get('restored_blocks')|num}}</td><td>{{m.gpu_util_pct_max|num}}</td><td>{{m.gpu_memory_mib_max|num}}</td><td>{{m.gpu_power_w_max|num}}</td><td>{{m.gpu_temp_c_max|num}}</td></tr>{% endfor %}
+</tbody></table></div><small>服务器阶段耗时取观测窗口内计数器增量均值。空值表示缺少数据或不适用。</small></section>
+{% endif %}
+{% if checks %}
+<h2 id="protocol">接口与模型功能</h2>
+<section><div class="scroll"><table><thead><tr><th>用例</th><th>模块</th><th>耗时 ms</th><th>结果</th><th class="left">说明</th></tr></thead><tbody>
+{% for row in checks|sort(attribute='status') %}<tr><td>{{row.name}}</td><td>{{row.group}}</td><td>{{row.ms|num(1)}}</td><td><span class="flag {{row.status}}">{{row.status}}</span></td><td class="wrap">{{row.note}}</td></tr>{% endfor %}</tbody></table></div></section>
+{% endif %}
+{% if scores %}
+<h2 id="scores">能力评测</h2><section><div class="scroll"><table><thead><tr><th>任务</th><th>思考</th><th>题数</th><th>指标</th><th>分数</th><th>状态</th><th class="left">说明</th></tr></thead><tbody>
+{% for r in scores %}<tr><td>{{r.name}}</td><td>{{r.effort}}</td><td>{{r.get('n','—')}}</td><td>{{r.get('metric') or '—'}}</td><td>{{r.get('score')|num(4)}}</td><td><span class="flag {{r.status}}">{{r.status}}</span></td><td class="wrap">{{r.get('note','')}}{% if r.threshold is defined and r.threshold is not none %}验收线 {{r.threshold|pct}} · {{'通过' if r.accepted else '未通过'}}{% else %}未设验收线{% endif %} {% if r.f1 is defined %}字段 F1 {{r.f1|num}} · 字段准确率 {{r.field_accuracy|pct}}{% if r.fenced is defined %} · Markdown 围栏 {{r.fenced}} 条{% endif %}{% endif %}</td></tr>{% endfor %}</tbody></table></div>
+{% for r in scores if r.cells is defined and r.cells %}<h3 class="item">中文检索 · {{r.effort}} · 文本长度与信息深度</h3><div class="chart needle" data-index="{{r.effort}}"></div>{% endfor %}</section>
+{% endif %}
+<h2 id="env">测试记录</h2>
+<details><summary>实际计划与预算</summary><pre>{{data.plan|tojson(indent=2)}}</pre></details><details><summary>服务信息与测试配置</summary><pre>{{env | tojson(indent=2)}}</pre><pre>{{cfg | tojson(indent=2)}}</pre></details>
+<footer>ModelBench　 /　 {{data.run}}　 /　 原始计量与选点结果保存在同目录 summary.json 和 performance 文件夹。</footer>
+</main>
+<script>{{plotly|safe}}</script>
+<script>
+const studies={{data.studies|tojson}}, points={{data.points|tojson}}, scores={{data.scores|tojson}}, traces={{traces|tojson}};
+const get=id=>document.getElementById(id);
+const theme={margin:{l:55,r:22,t:16,b:68},font:{family:'-apple-system,PingFang SC,sans-serif',size:12,color:'#526c7c'},xaxis:{gridcolor:'#edf3f6',zeroline:false},yaxis:{rangemode:'tozero',gridcolor:'#e4edf2',zeroline:false},legend:{orientation:'h',y:-.25},hovermode:'x unified'};
+const opts={responsive:true,displayModeBar:false,displaylogo:false};
+const series=(name,x,y,color)=>({name,x,y,type:'scatter',mode:'lines+markers',line:{width:2.6,color},marker:{size:7},hovertemplate:'%{y:.3f}<extra></extra>'});
+function curves(){
+ const d=studies.find(s=>s.key===get('study').value); if(!d)return;
+ const x=d.table.map(r=>r.load), val=k=>d.table.map(r=>r[k]);
+ const label=d.mode==='closed'?'并发数':'目标请求 / 秒';
+ const layout={...theme,xaxis:{...theme.xaxis,title:{text:label}},shapes:d.recommended==null?[]:[{type:'line',xref:'x',yref:'paper',x0:d.recommended,x1:d.recommended,y0:0,y1:1,line:{dash:'dot',color:'#b76a13',width:1.5}}]};
+ const draw=(id,lines)=>Plotly.react(id,lines,{...layout,showlegend:lines.length>1},opts);
+ const e2e=x.map(load=>{const values=points.filter(p=>p.key===d.key&&p.valid&&p.load===load&&['scan','repeat','refine'].includes(p.stage)).map(p=>p.stats.e2e_ms.p95/1000).sort((a,b)=>a-b);return (values[Math.floor(values.length/2)]+values[Math.floor((values.length-1)/2)])/2});
+ draw('good',[series('Goodput',x,val('goodput'),'#08766f'),series('完成速率',x,val('completed_rps'),'#3b6fb3')]);
+ draw('tokens',[series('输出',x,val('output_tps'),'#2057a2')]);
+ draw('latency',[series('首字',x,val('ttft'),'#c57825')]);
+ draw('e2e',[series('端到端',x,e2e,'#703f95')]);
+}
+const fmt=x=>x==null?'—':Number(x.toFixed(2)).toLocaleString('zh-CN');
+function row(id,columns) {
+ const r=get(id).insertRow();for(const val of columns)r.insertCell().textContent=val;
+}
+function inflight(){
+ const index=Number(get('point').value),d=points[index],log=traces[index];
+ const x=d.inflight.map((_,i)=>d.seconds*i/(d.inflight.length-1)), ts=i=>log.map(a=>a[i]);
+ const live=[series('在途',x,d.inflight,'#08766f')], resource=[];
+ const add=(arr,i,name,color)=>{if(ts(i).some(v=>v!=null))arr.push(series(name,ts(0),ts(i),color))};
+ add(live,1,'执行','#3b6fb3');add(live,2,'等待','#c57825');
+ add(resource,3,'KV 使用率','#215aaa');add(resource,4,'MTP 接受率','#08766f');
+ const layout={...theme,margin:{l:42,r:16,t:10,b:80},showlegend:true,xaxis:{...theme.xaxis,title:{text:'测量时间（秒）'}}};
+ Plotly.react('inflight',d.requests?live:[],{...layout,annotations:d.requests?[]:[{text:'未进入测量阶段',showarrow:false}]},opts);
+ Plotly.react('resources',resource,{...layout,yaxis:{...theme.yaxis,range:[0,100]},annotations:resource.length?[]:[{xref:'paper',yref:'paper',x:.5,y:.5,text:'无可用采样',showarrow:false}]},opts);
+ get('roundFacts').textContent='预热 '+d.phases.warmup+' 次 · 过渡 '+d.phases.transition+' 次 · 稳态判定 '+d.phases.stabilize+' 次 · 测量 '+fmt(d.seconds)+' 秒 · 输入 '+fmt(d.input_tps)+' tok/s · 输出 '+fmt(d.output_tps)+' tok/s · 单卡平均输出 '+fmt(d.per_device_tps)+' tok/s · 结束原因 '+Object.entries(d.finishes).map(([k,v])=>k+' × '+v).join('，')+(Object.keys(d.errors).length?' · 错误 '+JSON.stringify(d.errors):'');
+ const labels={e2e_ms:'端到端 ms',ttft_ms:'首字 ms',visible_ms:'首答 ms',tpot_ms:'TPOT ms',itl_ms:'ITL ms',input_tokens:'输入 token',output_tokens:'输出 token',lag_ms:'调度滞后 ms'};
+ get('distribution').replaceChildren();get('thresholds').replaceChildren();
+ for(const [k,name] of Object.entries(labels)){
+   const stat=d.stats[k];row('distribution',[name,stat.n,...['mean','p50','p90','p95','p99','max'].map(f=>fmt(stat[f]))]);
+ }
+ for(const [name,v] of Object.entries(d.by_scene)){
+   const cells=['ttft_ms','visible_ms','tpot_ms','e2e_ms'].map(k=>fmt(v.p95[k])+' / '+fmt(d.limits[name]['p95_'+k]));
+   row('thresholds',[name,v.good+' / '+v.n,fmt(v.success_rate*100)+'%',...cells]);
+ }
+}
+if(get('study')){get('study').onchange=curves;curves()}
+if(get('point')){get('point').onchange=inflight;inflight();get('filter').onchange=()=>{for(const r of document.querySelectorAll('#runs tbody tr'))r.hidden=(get('filter').value==='invalid'&&r.dataset.pass==='1')||(get('filter').value==='main'&&r.dataset.main==='0')}}
+for(const el of document.querySelectorAll('.needle')){
+ const cells=scores.find(s=>s.effort===el.dataset.index&&s.cells).cells;
+ const y=[...new Set(cells.map(c=>String(c.tokens)+' tok'))],x=[...new Set(cells.map(c=>c.depth+'%'))];
+ const z=y.map(l=>x.map(d=>Number(cells.find(c=>c.depth+'%'===d&&String(c.tokens)+' tok'===l)?.correct)));
+ Plotly.newPlot(el,[{type:'heatmap',x,y,z,zmin:0,zmax:1,colorscale:[[0,'#f8cec9'],[1,'#13877d']],showscale:false,xgap:2,ygap:2,text:z.map(row=>row.map(v=>v?'正确':'错误')),texttemplate:'%{text}'}],{...theme,margin:{l:106,r:8,b:48,t:8}},opts)
+}
+</script></body></html>

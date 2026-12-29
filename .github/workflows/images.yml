@@ -1,0 +1,71 @@
+name: Publish ModelBench images
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: ghcr-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref_type == 'tag'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+        with:
+          python-version: '3.12'
+      - name: Check version and prepare pinned local build inputs
+        shell: bash
+        run: |
+          set -euo pipefail
+          version=$(python -c 'from modelbench import __version__; print(__version__)')
+          [[ "$GITHUB_REF_NAME" == "v$version" && "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          echo "VERSION=$version" >> "$GITHUB_ENV"
+          echo "IMAGE=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_ENV"
+          python -m pip install --disable-pip-version-check --no-deps packaging==26.4
+          python packaging/fetch.py amd64
+      - name: Build and check both variants before publishing
+        shell: bash
+        run: |
+          set -euo pipefail
+          for variant in lite full; do
+            ref="$IMAGE:$VERSION-$variant"
+            docker build --platform linux/amd64 --network none --pull=false --provenance=false \
+              --build-arg "VARIANT=$variant" \
+              --label "org.opencontainers.image.source=$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+              --label "org.opencontainers.image.version=$VERSION" \
+              --label "org.opencontainers.image.description=ModelBench $variant for Qwen serving benchmarks" \
+              -t "$ref" .
+            docker run --rm --pull=never --network none "$ref" --version
+            docker run --rm --pull=never --network none "$ref" run --preset smoke --model Qwen3-8B --dry-run
+          done
+          docker run --rm --pull=never --network none --entrypoint python "$IMAGE:$VERSION-full" -m pip check
+      - name: Publish versioned and rolling tags
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          trap 'docker logout ghcr.io' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          unset GH_TOKEN
+          for variant in lite full; do
+            docker push "$IMAGE:$VERSION-$variant"
+          done
+          for variant in lite full latest; do
+            source=$variant
+            if [[ $variant == latest ]]; then source=lite; fi
+            docker tag "$IMAGE:$VERSION-$source" "$IMAGE:$variant"
+            docker push "$IMAGE:$variant"
+          done

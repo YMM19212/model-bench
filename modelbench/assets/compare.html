@@ -1,0 +1,12 @@
+<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ModelBench · 测试对比</title>{% include 'style.html' %}</head><body>
+<nav><div class="shell"><b>Model<i>Bench</i></b>运行对比</div></nav>
+<main><header><div class="eyebrow">历史结果 / 同一场景、相同负载</div><h1>推理服务对比</h1></header>
+<div class="pair">{% for item in [left,right] %}<section><div class="eyebrow">{{'A · 基线' if loop.first else 'B · 对照'}}</div><h3>{{item.environment.model}}</h3>{{item.run}}<p class="muted">{{item.manifest.created}} · {{item.manifest.profile}}</p><div>接口通过 {{item.counts.get('PASS',0)}} / {{item.checks|length-item.counts.get('SKIP',0)}}</div></section>{% endfor %}</div>
+{% if diff %}<div class="note">配置存在差异，相关结果仅作参考。差异项包括 {{diff|join('、')}}。</div>{% endif %}
+<h2>性能变化</h2><section><div class="scroll"><table><thead><tr><th>场景</th><th>负载</th><th>A 有效 RPS</th><th>B 有效 RPS</th><th>相对变化</th><th>A 输出 tok/s</th><th>B 输出 tok/s</th><th>A 首字 ms</th><th>B 首字 ms</th></tr></thead><tbody>
+{% for r in rows %}<tr><td>{{r.name}}</td><td>{{r.load|num}}</td><td>{{r.left.get('goodput')|num}}</td><td>{{r.right.get('goodput')|num}}</td><td>{{r.delta|pct}}</td><td>{{r.left.get('output_tps')|num}}</td><td>{{r.right.get('output_tps')|num}}</td><td>{{r.left.get('ttft')|num}}</td><td>{{r.right.get('ttft')|num}}</td></tr>{% endfor %}
+</tbody></table></div></section>
+<h2>能力分数</h2><section><div class="scroll"><table><thead><tr><th>任务</th><th>A 题数</th><th>A 分数</th><th>B 题数</th><th>B 分数</th></tr></thead><tbody>
+{% for r in scores %}<tr><td>{{r.name}}</td><td>{{r.n1 or '—'}}</td><td>{{r.left|num(4)}}</td><td>{{r.n2 or '—'}}</td><td>{{r.right|num(4)}}</td></tr>{% endfor %}
+</tbody></table></div></section></main></body></html>

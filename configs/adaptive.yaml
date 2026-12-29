@@ -1,0 +1,29 @@
+# 有界的稳态与泊松到达实验，使用 perf 执行。放宽短窗口离散度，仅用于联调。
+name: qwen4-adaptive
+target:
+  base_url: http://127.0.0.1:8000/v1
+  model: qwen4-35b-a3b
+  # metrics_url: http://127.0.0.1:8000/metrics
+  model_profile: qwen4
+  tokenizer_path: ../local/qwen4
+  trust_local_tokenizer: true
+  max_model_len: 524288
+  exclusive: false
+  timeout: 30
+  capabilities: [streaming, parameters, usage, multi_turn, tool_call, structured_output, thinking, vision, ignore_eos, strict_context]
+generation: {reasoning_effort: ["off"], temperature: 0}
+performance:
+  workloads: [short_chat]
+  shapes:
+    short_chat: {input_tokens: 1024, output_tokens: 64}
+  cache_profiles: [shared_prefix]
+  data_mode: fixed
+  closed: {max_concurrency: 2, levels: [1, 2]}
+  open: {arrival: poisson, rates: [1.5], max_rate: 1.5, max_inflight: 8, rate_tolerance: 0.3}
+  warmup: {enabled: true, adaptive: true, min_requests: 3, min_completed: 4, window: 3, max_seconds: 45, throughput_cv: 0.35, ttft_cv: 0.35}
+  max_requests: 300
+  max_point_seconds: 25
+  sample_interval: 0.5
+quick: {duration: 16, min_requests: 16, sustain: 30, eval_limit: 4}
+optimization: {repetitions: 2, quality_check: true, quality_per_class: 3, max_refinements: 0}
+evaluation: {datasets: [business], offline: true}

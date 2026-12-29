@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "modelbench"
+version = "0.3.0"
+description = "OpenAI-compatible model verification and serving capacity analysis on EvalScope"
+readme = "README.md"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+  "evalscope[perf]==1.16.0",
+  "pydantic>=2.10",
+  "pyyaml>=6",
+  "httpx>=0.27",
+  "jsonschema>=4",
+  "prometheus-client>=0.20",
+  "plotly>=5.23",
+  "jinja2>=3.1",
+  "pillow>=10",
+  "tiktoken",
+  "langdetect",
+  "emoji",
+  "psutil>=6",
+  "pythainlp>=5.4.1",
+]
+[dependency-groups]
+dev = ["pytest>=8", "ruff"]
+[project.scripts]
+modelbench = "modelbench.cli:main"
+model-bench = "modelbench.cli:main"
+
+[tool.ruff]
+line-length = 108
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["modelbench"]
+
+[tool.hatch.build.targets.sdist]
+include = ["/modelbench", "/configs", "/tests", "/scripts", "/pyproject.toml", "/README.md", "/uv.lock", "/packaging", "/Dockerfile", "/.dockerignore"]
+exclude = ["**/*.local.yaml", "**/*.local.yml", "**/__pycache__/**", "**/*.pyc"]

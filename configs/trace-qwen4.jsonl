@@ -1,0 +1,3 @@
+{"timestamp":"2026-01-01T08:00:00+08:00","scenario":"short_chat","body":{"messages":[{"role":"user","content":"用一句话介绍图书馆。"}],"max_tokens":64,"stream":true,"chat_template_kwargs":{"reasoning_effort":"off"},"temperature":0}}
+{"timestamp":"2026-01-01T08:00:01+08:00","scenario":"short_chat","body":{"messages":[{"role":"user","content":"3乘以19是多少？"}],"max_tokens":32,"stream":false,"chat_template_kwargs":{"reasoning_effort":"off"},"temperature":0}}
+{"timestamp":"2026-01-01T08:00:02.5+08:00","scenario":"normal_chat","body":{"messages":[{"role":"user","content":"请记住代号 MZ918。"},{"role":"assistant","content":"已记住。"},{"role":"user","content":"刚才的代号是什么？"}],"max_tokens":80,"stream":true,"chat_template_kwargs":{"reasoning_effort":"off"},"temperature":0}}

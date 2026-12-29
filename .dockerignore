@@ -1,0 +1,11 @@
+**
+!Dockerfile
+!uv.lock
+!packaging/install_deps.py
+!modelbench/**/*.py
+!modelbench/assets/**
+!local/docker/*/packages.txt
+!local/docker/*/wheels/*.whl
+!local/docker/*/wheels/*.tar.gz
+**/__pycache__/
+**/.DS_Store

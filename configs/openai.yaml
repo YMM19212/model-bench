@@ -1,0 +1,34 @@
+# 通用目标。改成实际的地址和模型后执行 perf。共享服务禁止自动寻优。
+name: openai-demo
+target:
+  api: openai
+  base_url: http://127.0.0.1:8000/v1
+  model: demo-chat
+  # api_key_env: MODEL_API_KEY
+  # metrics_url: http://127.0.0.1:8000/metrics
+  # tokenizer_path: ../local/tokenizer
+  max_model_len: 8192
+  timeout: 60
+  exclusive: false
+  capabilities: [streaming, parameters, usage, multi_turn]
+generation:
+  stream: true
+  temperature: 0
+performance:
+  workloads: [short_chat]
+  shapes:
+    short_chat: {input_tokens: 1024, output_tokens: 128}
+  closed: {max_concurrency: 2, levels: [1, 2]}
+  open: {arrival: fixed, auto_rate: false, rates: [0.5, 1], max_rate: 1, max_inflight: 6}
+  warmup: {min_requests: 2, adaptive: false, max_seconds: 90}
+  max_requests: 250
+  max_point_seconds: 120
+  trace: ./trace.jsonl
+  trace_speed: 1
+quick: {duration: 15, min_requests: 8, sustain: 60, eval_limit: 4}
+evaluation:
+  offline: true
+  datasets: [business, general_mcq]
+slo:
+  success_rate: 0.99
+  short_chat: {p95_ttft_ms: 2000, p95_tpot_ms: 50, p95_e2e_ms: 20000}

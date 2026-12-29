@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# ModelBench Docker launcher. Installed defaults are inserted below this line.
+set -euo pipefail
+home=${MODELBENCH_HOME:-${installed_home:-/data/model-bench}}
+platform=${MODELBENCH_PLATFORM:-${installed_platform:-linux/amd64}}
+image=${MODELBENCH_IMAGE:-${installed_image:-model-bench:lite}}
+network=host
+if [[ $(uname -s) == Darwin ]]; then network=bridge; fi
+home=$(cd "$home" && pwd -P)
+if [[ $(uname -s) == Linux && -f /etc/localtime ]]; then timezone=(-v /etc/localtime:/etc/localtime:ro); else timezone=(); fi
+opts=(--rm --pull=never --init ${timezone[@]+"${timezone[@]}"} --platform "$platform" --network "${MODELBENCH_NETWORK:-$network}"
+      --user "$(id -u):$(id -g)" --cap-drop ALL --security-opt no-new-privileges
+      -e "MODELBENCH_OUTPUT_DIR=$home/results" -e "MODELBENCH_HOME=$home" -e "MODELBENCH_IMAGE=$image" -e MODELBENCH_CONTAINER=1)
+if [[ $(uname -s) == Darwin ]]; then
+    zone=$(readlink /etc/localtime || true)
+    if [[ $zone == */zoneinfo/* ]]; then opts+=(-e "TZ=${zone##*/zoneinfo/}"); fi
+fi
+argv=()
+mounted=()
+mount_path() {
+    local path=$1 mode=$2 item
+    [[ "$path" != / && "$path" != *:* ]] || { echo "无效挂载路径 $path" >&2; exit 2; }
+    for item in "${mounted[@]:-}"; do
+        [[ -n "$item" ]] || continue
+        [[ "$path" != "$item" && "$path" != "$item/"* ]] || return 0
+    done
+    opts+=(-v "$path:$path:$mode")
+    mounted+=("$path")
+}
+directory() {
+    [[ -d "$1" ]] || { echo "目录不存在 $1" >&2; exit 2; }
+    (cd "$1" && pwd -P)
+}
+mkdir -p "$home/targets"
+for sub in targets results configs tokenizers datasets fonts; do
+    mode=ro
+    if [[ $sub == targets && ${1:-} == target && ${2:-} =~ ^(add|use|reset)$ ]]; then mode=rw; fi
+    if [[ $sub == results ]]; then mode=rw; fi
+    mount_path "$(directory "$home/$sub")" "$mode"
+done
+default=${MODELBENCH_CONFIG:-$home/configs/default.yaml}
+if [[ -f "$default" || -n ${MODELBENCH_CONFIG:-} ]]; then
+    default="$(directory "$(dirname "$default")")/$(basename "$default")"
+    mount_path "$(dirname "$default")" ro
+    opts+=(-e "MODELBENCH_CONFIG=$default")
+fi
+font=${MODELBENCH_CJK_FONT:-$home/fonts/NotoSansCJK-Regular.ttc}
+if [[ -f "$font" ]]; then
+    font="$(directory "$(dirname "$font")")/$(basename "$font")"
+    mount_path "$font" ro
+    opts+=(-e "MODELBENCH_CJK_FONT=$font")
+fi
+key_env=${MODELBENCH_KEY_ENV:-MODEL_API_KEY}
+command=${1:-}
+if [[ $command == report || $command == compare ]]; then
+    argv+=("$command")
+    shift
+fi
+while (($#)); do
+    arg=$1
+    shift
+    flag=${arg%%=*}
+    case "$flag" in
+        --targets|-c|--config|--dataset|--corpus|--trace|--bundle|--tokenizer|--output-dir|--resume|--api-key-env) ;;
+        --output)
+            if [[ "$command" != compare ]]; then argv+=("$arg"); continue; fi ;;
+        *)
+            if [[ $arg != -* && ( $command == compare || $command == report ) ]]; then
+                arg=$(directory "$arg")
+                mount_path "$arg" rw
+            fi
+            argv+=("$arg")
+            continue ;;
+    esac
+    if [[ $arg == *=* ]]; then
+        val=${arg#*=}
+    else
+        if (($# == 0)); then echo "$flag 缺少参数" >&2; exit 2; fi
+        val=$1
+        shift
+    fi
+    case "$flag" in
+        --targets) ;;
+        --api-key-env) key_env=$val ;;
+        -c|--config|--output|--dataset|--corpus|--trace)
+            if [[ $flag == --output ]]; then
+                mkdir -p "$(dirname "$val")"
+                mode=rw
+            else
+                [[ -f "$val" ]] || { echo "配置文件不存在 $val" >&2; exit 2; }
+                mode=ro
+            fi
+            parent=$(directory "$(dirname "$val")")
+            val="$parent/$(basename "$val")"
+            if [[ $flag == --dataset || $flag == --corpus || $flag == --trace ]]; then
+                mount_path "$val" ro
+            else
+                mount_path "$parent" "$mode"
+            fi ;;
+        *)
+            mode=rw
+            if [[ $flag == --output-dir ]]; then mkdir -p "$val"; fi
+            if [[ $flag == --tokenizer || $flag == --bundle ]]; then mode=ro; fi
+            val=$(directory "$val")
+            mount_path "$val" "$mode" ;;
+    esac
+    argv+=("$flag" "$val")
+done
+[[ "$key_env" =~ ^[A-Za-z_][A-Za-z0-9_]*$ ]] || { echo "无效密钥环境变量名" >&2; exit 2; }
+opts+=(-e "$key_env")
+exec docker run "${opts[@]}" "$image" ${argv[@]+"${argv[@]}"}

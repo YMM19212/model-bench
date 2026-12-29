@@ -1,0 +1,51 @@
+name: qwen4-example
+target:
+  api: openai
+  base_url: http://127.0.0.1:8000/v1
+  model: qwen4-35b-a3b
+  # metrics_url: http://127.0.0.1:8000/metrics
+  model_profile: qwen4
+  tokenizer_path: ../local/qwen4
+  trust_local_tokenizer: true
+  max_model_len: 524288
+  timeout: 420
+  exclusive: false
+  capabilities: [streaming, parameters, usage, multi_turn, tool_call, structured_output, thinking, vision, ignore_eos, strict_context]
+generation:
+  stream: true
+  reasoning_effort: ["off", high]
+performance:
+  modes: [closed, open]
+  trace: ./trace-qwen4.jsonl
+  closed: {start: 1, max_concurrency: 128, growth_factor: 2}
+  open: {arrival: poisson, auto_rate: true, max_inflight: 256}
+  warmup: {enabled: true, adaptive: true, min_requests: 10, max_seconds: 180, exclude_overlap: true}
+  workloads: [short_chat, normal_chat, rag, long_document, long_output, thinking, multi_turn, vision, mixed]
+  cache_profiles: [low_reuse, shared_prefix]
+optimization:
+  objective: goodput
+  target_ratio: 0.95
+  repetitions: 3
+  quality_check: true
+  max_quality_drop_pp: 2
+slo:
+  preset: interactive
+  success_rate: 0.99
+  short_chat: {p95_ttft_ms: 2000, p95_tpot_ms: 50, p95_e2e_ms: 20000}
+evaluation:
+  offline: true
+  datasets: [business, general_mcq, needle_haystack, ceval, cmmlu, cmath, math_500, ifeval, multi_if, general_fc, longbench_v2, ocr_bench, mmmu_pro]
+  dataset_args:
+    ceval: {dataset_id: ../local/datasets/ceval}
+    cmmlu: {dataset_id: ../local/datasets/cmmlu}
+    cmath: {dataset_id: ../local/datasets/cmath}
+    math_500: {dataset_id: ../local/datasets/math_500}
+    ifeval: {dataset_id: ../local/datasets/ifeval}
+    multi_if: {dataset_id: ../local/datasets/multi_if, subset_list: [Chinese]}
+    general_fc: {dataset_id: ../local/datasets/general_fc}
+    longbench_v2: {dataset_id: ../local/datasets/longbench_v2}
+    ocr_bench: {dataset_id: ../local/datasets/ocr_bench}
+    mmmu_pro: {dataset_id: ../local/datasets/mmmu_pro}
+report:
+  language: zh-CN
+  formats: [html, json, csv]
