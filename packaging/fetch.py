@@ -89,11 +89,26 @@ def base(arch):
     )
     (folder / "index.json").write_text(json.dumps(index))
     (folder / "oci-layout").write_text('{"imageLayoutVersion":"1.0.0"}')
+
+    # Classic Docker image stores need a Docker archive manifest. Both formats
+    # can reference the same verified OCI blobs, including compressed layers.
+    def blob_name(obj):
+        return "blobs/sha256/" + obj["digest"].split(":")[1]
+
+    docker_manifest = [
+        {
+            "Config": blob_name(manifest["config"]),
+            "RepoTags": [name],
+            "Layers": [blob_name(layer) for layer in manifest["layers"]],
+        }
+    ]
+    (folder / "manifest.json").write_text(json.dumps(docker_manifest))
     with tarfile.open(folder.parent / "python.tar", "w") as tar:
         for item in folder.iterdir():
             tar.add(item, arcname=item.name)
     subprocess.run(["docker", "load", "-i", str(folder.parent / "python.tar")], check=True)
-    subprocess.run(["docker", "tag", digest, name], check=True)
+    if subprocess.run(["docker", "image", "inspect", name], stdout=subprocess.DEVNULL).returncode:
+        subprocess.run(["docker", "tag", digest, name], check=True)
     subprocess.run(["docker", "image", "inspect", "--format", "{{.Architecture}}", name], check=True)
 
 
